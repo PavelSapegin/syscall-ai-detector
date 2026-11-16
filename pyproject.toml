@@ -19,6 +19,7 @@ allowed-confusables = ["а", "с", "е", "о", "р", "х", "у", "В", "С", "Е
 
 [tool.ruff.lint.per-file-ignores]
 "*.ipynb" = ["E501", "RUF001"]
+"src/benchmark.py" = ["RUF001", "E501"]
 "tests/*" = ["S101", "S603"]
 
 [tool.mypy]
