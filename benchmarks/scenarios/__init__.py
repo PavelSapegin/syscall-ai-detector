@@ -1,0 +1,1 @@
+"""Safe, reproducible benchmark scenarios."""
