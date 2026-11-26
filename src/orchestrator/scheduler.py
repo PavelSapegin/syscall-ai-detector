@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from datetime import datetime
 from typing import Any
 
@@ -89,9 +90,13 @@ class HorizonScheduler:
                     continue
 
                 lifetime_s = (now - start_time).total_seconds()
+                scheduling_jitter_ms = round(max(0.0, (lifetime_s - h) * 1000.0), 3)
+                evaluation_started = time.perf_counter()
 
                 # 1. Hunt target process and all its recursive descendants
+                hunt_started = time.perf_counter()
                 all_pids, all_events = self.registry.hunt_process_tree(target_pid)
+                hunt_ms = round((time.perf_counter() - hunt_started) * 1000.0, 3)
                 descendant_pids = [p for p in all_pids if p != target_pid]
 
                 logger.info(
@@ -107,6 +112,7 @@ class HorizonScheduler:
 
                 # 2. Extract features and construct DMatrix for window h
                 try:
+                    features_started = time.perf_counter()
                     target_features = None
                     models_dict = getattr(self.inference_engine, "models", None)
                     if isinstance(models_dict, dict) and h in models_dict:
@@ -118,6 +124,9 @@ class HorizonScheduler:
 
                     dmatrix, raw_features = self.features_adapter.build_feature_matrix(
                         all_events, start_time, h, feature_names=target_features
+                    )
+                    features_ms = round(
+                        (time.perf_counter() - features_started) * 1000.0, 3
                     )
                 except Exception as e:
                     logger.error(
@@ -139,8 +148,12 @@ class HorizonScheduler:
 
                 # 3. Model inference using the model for horizon h
                 try:
+                    inference_started = time.perf_counter()
                     probability, is_malicious = self.inference_engine.predict(
                         dmatrix, horizon=h
+                    )
+                    inference_ms = round(
+                        (time.perf_counter() - inference_started) * 1000.0, 3
                     )
                 except Exception as e:
                     logger.error(
@@ -168,15 +181,27 @@ class HorizonScheduler:
                     )
 
                     # Forcibly terminate root PID and all its descendants
+                    kill_started = time.perf_counter()
                     term_info = self.response_engine.terminate_process_tree(
                         target_pid, set(descendant_pids)
                     )
+                    kill_ms = round((time.perf_counter() - kill_started) * 1000.0, 3)
 
                     # Update registry status
                     self.registry.mark_killed(all_pids)
                     self.registry.mark_evaluated(target_pid, h, is_malicious=True)
 
                     # Audit log
+                    timings_ms = {
+                        "scheduling_jitter_ms": scheduling_jitter_ms,
+                        "hunt_ms": hunt_ms,
+                        "features_ms": features_ms,
+                        "inference_ms": inference_ms,
+                        "kill_ms": kill_ms,
+                        "total_eval_ms": round(
+                            (time.perf_counter() - evaluation_started) * 1000.0, 3
+                        ),
+                    }
                     self.audit_logger.log_decision(
                         target_pid=target_pid,
                         image_name=proc.image_file_name,
@@ -190,12 +215,23 @@ class HorizonScheduler:
                         action="BLOCKED_AND_KILLED",
                         termination_info=term_info,
                         top_signals=top_signals,
+                        timings_ms=timings_ms,
                     )
                 else:
                     # Legitimate process continues running to next cascade stage
                     self.registry.mark_evaluated(target_pid, h, is_malicious=False)
 
                     # Audit log
+                    timings_ms = {
+                        "scheduling_jitter_ms": scheduling_jitter_ms,
+                        "hunt_ms": hunt_ms,
+                        "features_ms": features_ms,
+                        "inference_ms": inference_ms,
+                        "kill_ms": 0.0,
+                        "total_eval_ms": round(
+                            (time.perf_counter() - evaluation_started) * 1000.0, 3
+                        ),
+                    }
                     self.audit_logger.log_decision(
                         target_pid=target_pid,
                         image_name=proc.image_file_name,
@@ -208,6 +244,7 @@ class HorizonScheduler:
                         verdict="BENIGN",
                         action="ALLOWED",
                         top_signals=top_signals,
+                        timings_ms=timings_ms,
                     )
 
         # Cleanup old stopped processes

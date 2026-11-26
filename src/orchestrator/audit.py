@@ -36,6 +36,7 @@ class AuditLogger:
         action: str,
         termination_info: dict[str, list[int]] | None = None,
         top_signals: dict[str, Any] | None = None,
+        timings_ms: dict[str, float] | None = None,
     ) -> None:
         """Write an audit entry and output a formatted alert banner."""
         timestamp = datetime.now().isoformat()
@@ -58,6 +59,8 @@ class AuditLogger:
             "failed_pids": termination_info.get("failed", []),
             "top_signals": top_signals or {},
         }
+        if timings_ms is not None:
+            record["timings_ms"] = timings_ms
 
         # Write to audit JSONL file
         with self._lock, open(self.audit_file_path, "a", encoding="utf-8") as f:
