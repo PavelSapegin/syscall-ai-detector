@@ -3,13 +3,17 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 from tqdm import tqdm
 
-from features import extract_features, parse_ts
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src.features import extract_features, parse_ts
 
 TCPIP_PREFIX = "TcpIp"
 
@@ -80,29 +84,18 @@ def build_samples_for_trace(path: Path, group: str) -> list[dict[str, Any]]:
     if total_events == 0 or earliest_event is None:
         return []
 
-    is_malware = "data/collected_traces/malware" in str(path)
+    is_malware = group == "malware"
 
     samples: list[dict[str, Any]] = []
 
     if is_malware:
-        t_start = None
-        for ev in events:
-            if not is_network_event(ev):
-                t_start = parse_ts(ev.get("Timestamp"))
-                break
-        if t_start is None:
-            t_start = parse_ts(earliest_event.get("Timestamp"))
-            t_start_source = "first_event"
-        else:
-            t_start_source = "first_event"
-        t_start_ps = earliest_ps
-        t_start_gap_s = (
-            (t_start_ps - t_start).total_seconds()
-            if t_start_ps is not None
-            else float("nan")
-        )
-        if earliest_ps_pid is not None:
+        if earliest_ps is not None:
+            t_start = earliest_ps
+            t_start_source = "process_start"
+            t_start_ps = earliest_ps
+            t_start_gap_s = 0.0
             root_pid = earliest_ps_pid
+            ambiguous = root_pid is None
         else:
             min_ts = min(parse_ts(e.get("Timestamp")) for e in events)
             pids = {
@@ -111,7 +104,27 @@ def build_samples_for_trace(path: Path, group: str) -> list[dict[str, Any]]:
                 if parse_ts(e.get("Timestamp")) == min_ts
             }
             root_pid = next(iter(pids)) if len(pids) == 1 else None
-        ambiguous = root_pid is None
+            ambiguous = root_pid is None
+            family_pids = (
+                get_process_family_pids(events, root_pid) if not ambiguous else set()
+            )
+            t_start = None
+            for ev in events:
+                if (not family_pids or ev.get("ProcessID") in family_pids) and (
+                    not is_network_event(ev)
+                ):
+                    t_start = parse_ts(ev.get("Timestamp"))
+                    break
+            if t_start is None:
+                for ev in events:
+                    if not family_pids or ev.get("ProcessID") in family_pids:
+                        t_start = parse_ts(ev.get("Timestamp"))
+                        break
+            if t_start is None:
+                t_start = parse_ts(earliest_event.get("Timestamp"))
+            t_start_source = "first_event"
+            t_start_ps = None
+            t_start_gap_s = float("nan")
         samples.append(
             {
                 "trace_file": str(path),
@@ -120,16 +133,34 @@ def build_samples_for_trace(path: Path, group: str) -> list[dict[str, Any]]:
                 "t_start": t_start,
                 "t_start_source": t_start_source,
                 "t_start_ps": t_start_ps,
-                "t_start_gap_s": t_start_gap_s if not ambiguous else float("nan"),
+                "t_start_gap_s": t_start_gap_s,
                 "root_pid": root_pid if not ambiguous else None,
                 "ambiguous_root": ambiguous,
+                "t_stop": None,
                 "total_events": total_events,
                 "events": events,
                 "procstarts": procstarts,
             }
         )
     else:
+        ps_pids = {
+            ps.get("ProcessID") for ps in procstarts if ps.get("ProcessID") is not None
+        }
+        stop_times: dict[Any, Any] = {}
+        for ev in events:
+            if ev.get("EventType") == "ProcessStop":
+                stop_pid = ev.get("ProcessID")
+                if stop_pid is not None:
+                    try:
+                        stop_ts = parse_ts(ev.get("Timestamp"))
+                    except (TypeError, ValueError):
+                        continue
+                    if stop_pid not in stop_times or stop_ts < stop_times[stop_pid]:
+                        stop_times[stop_pid] = stop_ts
+
         for ps in procstarts:
+            if ps.get("ParentProcessID") in ps_pids:
+                continue
             pid = ps.get("ProcessID")
             t_start = parse_ts(ps.get("Timestamp"))
             samples.append(
@@ -143,6 +174,7 @@ def build_samples_for_trace(path: Path, group: str) -> list[dict[str, Any]]:
                     "t_start_gap_s": 0.0,
                     "root_pid": pid,
                     "ambiguous_root": False,
+                    "t_stop": stop_times.get(pid),
                     "total_events": total_events,
                     "events": events,
                     "procstarts": procstarts,
@@ -231,6 +263,13 @@ def process_all(traces_root: Path, output_dir: Path) -> None:
                 non_net_events = [e for e in proc_events if not is_network_event(e)]
 
                 for h in HORIZONS:
+                    t_stop = s.get("t_stop")
+                    if (
+                        not s["is_malware"]
+                        and t_stop is not None
+                        and (t_stop - s["t_start"]).total_seconds() < float(h)
+                    ):
+                        continue
                     feats = extract_features(non_net_events, s["t_start"], float(h))
                     if feats.get("n_events", 0) == 0:
                         continue
@@ -371,6 +410,19 @@ def process_all(traces_root: Path, output_dir: Path) -> None:
         len(network_rows),
         "network rows",
     )
+    for h in HORIZONS:
+        h_rows = [r for r in feature_rows if r["horizon"] == h]
+        n_valid = sum(1 for r in h_rows if r["group"] == "valid")
+        n_mal = sum(1 for r in h_rows if r["group"] == "malware")
+        tr_valid = len({r["trace_file"] for r in h_rows if r["group"] == "valid"})
+        tr_mal = len({r["trace_file"] for r in h_rows if r["group"] == "malware"})
+        print(
+            f"  [Horizon {h:2d}s] valid={n_valid} (traces={tr_valid}), "
+            f"malware={n_mal} (traces={tr_mal})"
+        )
+    mal_with_ps = sum(1 for row in report["malware_tstarts"] if row[2] is not None)
+    mal_no_ps = len(report["malware_tstarts"]) - mal_with_ps
+    print(f"  [Malware ProcessStart] with_ps={mal_with_ps}, without_ps={mal_no_ps}")
 
 
 if __name__ == "__main__":

@@ -28,6 +28,34 @@ LOL_BINS = {
 
 TCPIP_PREFIX = "TcpIp"
 
+_NAN_PRESERVING_EXACT = frozenset(
+    {"iosize_mean", "iosize_std", "write_to_create_ratio"}
+)
+_NAN_PRESERVING_PREFIXES = ("t_first_", "iat_", "mean_")
+_EXCLUDED_DYNAMIC_EVENT_COUNTS = frozenset(
+    {"FileIOCreate", "FileIOWrite", "RegistryCreate", "RegistrySetValue"}
+)
+_EXCLUDED_T_FIRST_EVENTS = frozenset({"ProcessStart", "ProcessStop"})
+
+
+def is_nan_preserving_feature(name: str) -> bool:
+    """Return True if missingness for `name` should be represented as NaN."""
+    return name in _NAN_PRESERVING_EXACT or name.startswith(_NAN_PRESERVING_PREFIXES)
+
+
+def normalize_feature_value(name: str, val: Any) -> float:
+    """Normalize raw feature value using unified NaN/0.0 missingness convention."""
+    missing = math.nan if is_nan_preserving_feature(name) else 0.0
+    if val is None:
+        return missing
+    try:
+        fval = float(val)
+    except (TypeError, ValueError):
+        return missing
+    if math.isnan(fval) or math.isinf(fval):
+        return missing
+    return fval
+
 
 def parse_ts(ts: str | None) -> datetime:
     if not ts:
@@ -120,9 +148,10 @@ def extract_features(
     pids = {e.get("ProcessID") for e in base_events if e.get("ProcessID") is not None}
     n_pids = len(pids)
     procstarts = [e for e in base_events if e.get("EventType") == "ProcessStart"]
+    child_procstarts = [e for e in procstarts if e.get("ParentProcessID") in pids]
     spawned: set[Any] = set()
     parent_map: dict[Any, list[Any]] = defaultdict(list)
-    for e in procstarts:
+    for e in child_procstarts:
         pid = e.get("ProcessID")
         ppid = e.get("ParentProcessID")
         if pid is not None and ppid is not None:
@@ -298,13 +327,12 @@ def extract_features(
     n_unique_reg_keys = len(unique_reg_keys)
 
     pers_keys = [
-        "\\run",
-        "\\runonce",
-        "services\\",
-        "winlogon",
+        "\\currentversion\\run",
+        "currentcontrolset\\services\\",
+        "\\winlogon",
         "image file execution options",
         "appinit_dlls",
-        "startup",
+        "\\start menu\\programs\\startup",
     ]
     n_reg_persistence = 0
     for k in unique_reg_keys:
@@ -333,11 +361,19 @@ def extract_features(
 
     features = {
         "n_events": n_events,
-        **{f"n_{k}": v for k, v in et_counts.items()},
+        **{
+            f"n_{k}": v
+            for k, v in et_counts.items()
+            if k not in _EXCLUDED_DYNAMIC_EVENT_COUNTS
+        },
         "events_per_sec": events_per_sec,
         "max_events_1s_bin": max_events_1s_bin,
         "frac_events_first_half": frac_events_first_half,
-        **{f"t_first_{k}": v for k, v in t_first.items()},
+        **{
+            f"t_first_{k}": v
+            for k, v in t_first.items()
+            if k not in _EXCLUDED_T_FIRST_EVENTS
+        },
         "iat_mean": iat_mean,
         "iat_std": iat_std,
         "iat_max": iat_max,
