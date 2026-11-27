@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import xgboost as xgb
-from src.features import extract_features
+from src.features import extract_features, normalize_feature_value
 
 logger = logging.getLogger("orchestrator.features_adapter")
 
@@ -69,20 +69,12 @@ class FeaturesAdapter:
         target_features = feature_names or self.reference_features
 
         # Build feature vector aligned with target features
-        row: dict[str, float] = {}
-        for feat in target_features:
-            val = raw_features.get(feat)
-            if val is None:
-                # Missing feature defaults to 0.0
-                row[feat] = 0.0
-            else:
-                try:
-                    fval = float(val)
-                    row[feat] = 0.0 if np.isnan(fval) else fval
-                except (ValueError, TypeError):
-                    row[feat] = 0.0
+        row: dict[str, float] = {
+            feat: normalize_feature_value(feat, raw_features.get(feat))
+            for feat in target_features
+        }
 
         # Create DataFrame to preserve column names and order
-        df = pd.DataFrame([row], columns=target_features)
+        df = pd.DataFrame([row], columns=target_features, dtype=np.float32)
         dmatrix = xgb.DMatrix(df, feature_names=target_features)
         return dmatrix, raw_features

@@ -39,7 +39,7 @@ class ResponseEngine:
         all_target_pids = set(known_descendant_pids or set())
         all_target_pids.add(root_pid)
 
-        # 1. Discover active processes in the system via psutil
+        # 1. Discover active processes in the system via psutil before killing
         try:
             root_proc = psutil.Process(root_pid)
             try:
@@ -53,12 +53,18 @@ class ResponseEngine:
                     e,
                 )
         except psutil.NoSuchProcess:
-            results["already_dead"].append(root_pid)
+            pass
         except Exception as e:
             logger.warning("Error querying root PID %d with psutil: %s", root_pid, e)
 
+        alive_before_kill: set[int] = {
+            pid for pid in all_target_pids if psutil.pid_exists(pid)
+        }
+        for pid in sorted(all_target_pids - alive_before_kill):
+            results["already_dead"].append(pid)
+
         # 2. On Windows, use native taskkill /F /T /PID as the primary robust weapon
-        if sys.platform == "win32":
+        if sys.platform == "win32" and alive_before_kill:
             try:
                 cmd = ["taskkill", "/F", "/T", "/PID", str(root_pid)]
                 logger.info("Executing Windows tree kill: %s", " ".join(cmd))
@@ -80,13 +86,15 @@ class ResponseEngine:
             except Exception as e:
                 logger.error("Failed to execute taskkill for PID %d: %s", root_pid, e)
 
-        # 3. Direct kill of all identified PIDs (children first, then root)
+        # 3. Direct kill / verification of all identified PIDs (children first)
         target_list = [p for p in all_target_pids if p != root_pid] + [root_pid]
 
         for pid in target_list:
+            if pid not in alive_before_kill:
+                continue
+
             if not psutil.pid_exists(pid):
-                if pid not in results["already_dead"]:
-                    results["already_dead"].append(pid)
+                results["killed"].append(pid)
                 continue
 
             try:
@@ -95,7 +103,7 @@ class ResponseEngine:
                 results["killed"].append(pid)
                 logger.info("Killed process PID %d (%s)", pid, p.name())
             except psutil.NoSuchProcess:
-                results["already_dead"].append(pid)
+                results["killed"].append(pid)
             except psutil.AccessDenied as e:
                 logger.error("Access denied killing PID %d: %s", pid, e)
                 # Try fallback os.kill

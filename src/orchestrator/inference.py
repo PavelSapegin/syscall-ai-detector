@@ -73,6 +73,14 @@ class InferenceEngine:
             try:
                 with open(metrics_file, encoding="utf-8") as f:
                     metrics = json.load(f)
+                edr_thresh = metrics.get("optimal_threshold_edr")
+                if edr_thresh is not None:
+                    logger.info(
+                        "Loaded EDR threshold %.4f from %s",
+                        float(edr_thresh),
+                        metrics_file,
+                    )
+                    return float(edr_thresh)
                 optimal_f1 = metrics.get("optimal_threshold_f1") or metrics.get(
                     "optimal_f1_threshold"
                 )
