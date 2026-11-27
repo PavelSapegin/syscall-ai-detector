@@ -74,15 +74,21 @@ def main(argv: list[str] | None = None) -> int:
         _print_list()
         return 0
 
-    sandbox_dir = args.sandbox_dir or _default_sandbox()
+    sandbox_dir = args.sandbox_dir
     if args.cleanup_only:
-        SandboxManager(sandbox_dir, dry_run=args.dry_run).cleanup()
+        SandboxManager(
+            sandbox_dir or _default_sandbox(), dry_run=args.dry_run
+        ).cleanup()
         return 0
 
     results: list[ScenarioResult] = []
     selected = _select_scenarios(args)
     for index, scenario in enumerate(selected):
-        scenario_root = sandbox_dir / scenario.metadata.scenario_id
+        scenario_root = (
+            sandbox_dir / scenario.metadata.scenario_id
+            if sandbox_dir is not None
+            else scenario.default_sandbox_dir()
+        )
         scenario.setup(scenario_root)
         try:
             result = scenario.execute(scenario_root, args.dry_run)

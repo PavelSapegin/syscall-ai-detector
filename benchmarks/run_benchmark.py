@@ -11,11 +11,15 @@ import os
 import platform
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import psutil
 from benchmarks.orchestrator_ctrl import OrchestratorController
@@ -206,10 +210,60 @@ def _phase_overhead(root: Path, args: argparse.Namespace, sandbox: Path) -> None
         ),
     )
     if not args.keep_traces:
-        controller.traces_path.unlink(missing_ok=True)
+        for _ in range(5):
+            try:
+                controller.traces_path.unlink(missing_ok=True)
+                break
+            except PermissionError:
+                time.sleep(0.2)
 
 
-def _phase_scenarios(root: Path, args: argparse.Namespace, sandbox: Path) -> None:
+def _execute_scenario_run(
+    scenario: Any,
+    sandbox_dir: Path | None,
+    phase: Path,
+    run_index: int,
+    is_warmup: bool,
+    dry_run: bool,
+) -> dict[str, Any]:
+    scenario_root = (
+        sandbox_dir / scenario.metadata.scenario_id
+        if sandbox_dir is not None
+        else scenario.default_sandbox_dir()
+    )
+    scenario.setup(scenario_root)
+    start_utc = _utc_now()
+    start_local = datetime.now().astimezone().isoformat()
+    try:
+        result = scenario.execute(scenario_root, dry_run=dry_run)
+    finally:
+        scenario.cleanup(scenario_root)
+    end_utc = _utc_now()
+    pids = {result.root_pid or -1, *result.spawned_pids}
+    return {
+        "run_index": run_index,
+        "is_warmup": is_warmup,
+        "scenario_result": result.to_dict(),
+        "t_start_utc": start_utc,
+        "t_start_local": start_local,
+        "t_end_utc": end_utc,
+        "t_observed_death_utc": end_utc,
+        "t_observed_death_local": datetime.now().astimezone().isoformat(),
+        "external_ttn_sec": result.duration_sec,
+        "all_pids_observed": sorted(pids - {-1}),
+        "surviving_pids_after_end": result.surviving_pids_after_end,
+        "matched_audit_records": match_audit_records(
+            _load_audit(phase / "audit.jsonl"),
+            pids,
+            start_utc,
+            end_utc,
+        ),
+    }
+
+
+def _phase_scenarios(
+    root: Path, args: argparse.Namespace, sandbox: Path | None
+) -> None:
     phase = root / "scenarios"
     controller = _controller(root, args, "scenarios")
     selected = [
@@ -228,42 +282,32 @@ def _phase_scenarios(root: Path, args: argparse.Namespace, sandbox: Path) -> Non
             traces_path=controller.traces_path,
         ),
     ):
-        for scenario in selected:
-            for run_index in range(args.runs + args.warmup_runs):
-                is_warmup = run_index < args.warmup_runs
-                scenario_root = sandbox / scenario.metadata.scenario_id
-                scenario.setup(scenario_root)
-                start_utc = _utc_now()
-                start_local = datetime.now().astimezone().isoformat()
-                try:
-                    result = scenario.execute(scenario_root, dry_run=args.mock_mode)
-                finally:
-                    scenario.cleanup(scenario_root)
-                end_utc = _utc_now()
-                pids = {result.root_pid or -1, *result.spawned_pids}
-                ttn = result.duration_sec
+        if args.warmup_runs > 0:
+            warmup_scenario = get_scenario("S1_dropper_persistence")
+            for w_idx in range(args.warmup_runs):
                 raw.append(
-                    {
-                        "run_index": run_index,
-                        "is_warmup": is_warmup,
-                        "scenario_result": result.to_dict(),
-                        "t_start_utc": start_utc,
-                        "t_start_local": start_local,
-                        "t_end_utc": end_utc,
-                        "t_observed_death_utc": end_utc,
-                        "t_observed_death_local": datetime.now()
-                        .astimezone()
-                        .isoformat(),
-                        "external_ttn_sec": ttn,
-                        "all_pids_observed": sorted(pids - {-1}),
-                        "surviving_pids_after_end": result.surviving_pids_after_end,
-                        "matched_audit_records": match_audit_records(
-                            _load_audit(phase / "audit.jsonl"),
-                            pids,
-                            start_utc,
-                            end_utc,
-                        ),
-                    }
+                    _execute_scenario_run(
+                        warmup_scenario,
+                        sandbox,
+                        phase,
+                        w_idx,
+                        True,
+                        args.mock_mode,
+                    )
+                )
+                time.sleep(args.cooldown)
+
+        for scenario in selected:
+            for run_index in range(args.runs):
+                raw.append(
+                    _execute_scenario_run(
+                        scenario,
+                        sandbox,
+                        phase,
+                        run_index,
+                        False,
+                        args.mock_mode,
+                    )
                 )
                 time.sleep(args.cooldown)
     _write_json(phase / "runs_raw.json", raw)
@@ -274,7 +318,12 @@ def _phase_scenarios(root: Path, args: argparse.Namespace, sandbox: Path) -> Non
         ),
     )
     if not args.keep_traces:
-        controller.traces_path.unlink(missing_ok=True)
+        for _ in range(5):
+            try:
+                controller.traces_path.unlink(missing_ok=True)
+                break
+            except PermissionError:
+                time.sleep(0.2)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -296,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
         elif phase == "overhead":
             _phase_overhead(root, args, sandbox)
         else:
-            _phase_scenarios(root, args, sandbox)
+            _phase_scenarios(root, args, args.sandbox_dir)
     print(root)
     return 0
 

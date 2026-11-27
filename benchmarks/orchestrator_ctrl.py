@@ -59,7 +59,7 @@ class OrchestratorController:
                     break
         if command is None:
             return None
-        args = shlex.split(command)
+        args = shlex.split(command, posix=(os.name != "nt"))
         if not any(item == "--output" or item.startswith("--output=") for item in args):
             args.append(f"--output={self.traces_path}")
         return shlex.join(args)
@@ -119,6 +119,11 @@ class OrchestratorController:
         if self.process is None:
             return
         try:
+            root = psutil.Process(self.process.pid)
+            children = root.children(recursive=True)
+        except psutil.Error:
+            children = []
+        try:
             if self.process.poll() is None:
                 if os.name == "nt":
                     self.process.send_signal(
@@ -135,14 +140,12 @@ class OrchestratorController:
             with contextlib.suppress(Exception):
                 self.process.kill()
         finally:
-            try:
-                root = psutil.Process(self.process.pid)
-                children = root.children(recursive=True)
-            except psutil.Error:
-                children = []
             for child in children:
                 with contextlib.suppress(psutil.Error):
-                    child.kill()
+                    if child.is_running():
+                        child.kill()
+            if children:
+                psutil.wait_procs(children, timeout=5.0)
             self.process = None
 
     def __enter__(self) -> OrchestratorController:
