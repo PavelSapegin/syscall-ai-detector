@@ -35,9 +35,9 @@ namespace SyscallMonitor
 
     class Program
     {
-        private const string OutputPath = "traces.jsonl";
+        private static string _outputPath = "traces.jsonl";
         private static readonly int _monitorProcessId = Environment.ProcessId;
-        private static readonly string _outputFileName = Path.GetFileName(OutputPath);
+        private static string _outputFileName = Path.GetFileName(_outputPath);
 
         private static readonly ConcurrentDictionary<ulong, string> _keyNameCache = new();
         private static readonly object _fileLock = new();
@@ -120,7 +120,10 @@ namespace SyscallMonitor
                 Console.WriteLine($"Предупреждение при проверке активной сессии: {ex.Message}");
             }
 
-            _writer = new StreamWriter(OutputPath, append: true) { AutoFlush = true };
+            var outputDir = Path.GetDirectoryName(_outputPath);
+            if (!string.IsNullOrEmpty(outputDir))
+                Directory.CreateDirectory(outputDir);
+            _writer = new StreamWriter(_outputPath, append: true) { AutoFlush = true };
 
             using var session = new TraceEventSession(sessionName);
             session.StopOnDispose = true;
@@ -138,7 +141,7 @@ namespace SyscallMonitor
                 KernelTraceEventParser.Keywords.FileIOInit |
                 KernelTraceEventParser.Keywords.NetworkTCPIP);
 
-            Console.WriteLine($"Мониторинг запущен. Запись в {OutputPath}. Нажмите Ctrl + C для остановки.");
+            Console.WriteLine($"Мониторинг запущен. Запись в {_outputPath}. Нажмите Ctrl + C для остановки.");
 
             // Process
             session.Source.Kernel.ProcessStart += data =>
@@ -376,9 +379,29 @@ namespace SyscallMonitor
 
         private static void ParseArguments(string[] args)
         {
-            foreach (var argument in args)
+            for (int i = 0; i < args.Length; i++)
             {
-                if (argument.StartsWith("--pid=", StringComparison.OrdinalIgnoreCase) &&
+                var argument = args[i];
+                if (argument.StartsWith("--output=", StringComparison.OrdinalIgnoreCase))
+                {
+                    var path = argument.Substring("--output=".Length).Trim().Trim('"', '\'');
+                    if (path.Length > 0)
+                    {
+                        _outputPath = path;
+                        _outputFileName = Path.GetFileName(_outputPath);
+                    }
+                }
+                else if (string.Equals(argument, "--output", StringComparison.OrdinalIgnoreCase) &&
+                         i + 1 < args.Length)
+                {
+                    var path = args[++i].Trim().Trim('"', '\'');
+                    if (path.Length > 0)
+                    {
+                        _outputPath = path;
+                        _outputFileName = Path.GetFileName(_outputPath);
+                    }
+                }
+                else if (argument.StartsWith("--pid=", StringComparison.OrdinalIgnoreCase) &&
                     int.TryParse(argument.Substring("--pid=".Length), out var pid) &&
                     pid > 0)
                 {
