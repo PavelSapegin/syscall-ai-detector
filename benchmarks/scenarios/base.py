@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from benchmarks.scenarios.models import MetricValue, ScenarioMetadata, ScenarioResult
-from benchmarks.scenarios.sandbox import SandboxManager
+from benchmarks.scenarios.sandbox import SandboxManager, default_sandbox_root
 
 psutil: Any = None
 try:
@@ -30,11 +30,16 @@ def _utc_now() -> str:
 class BaseScenario(ABC):
     metadata: ScenarioMetadata
     post_root_exit_wait_sec = 0.0
+    sandbox_purpose = "temp"
 
     def __init__(self) -> None:
         self._manager: SandboxManager | None = None
 
+    def default_sandbox_dir(self) -> Path:
+        return default_sandbox_root(self.sandbox_purpose, self.metadata.scenario_id)
+
     def setup(self, sandbox_dir: Path) -> None:
+        SandboxManager(sandbox_dir).cleanup()
         sandbox_dir.mkdir(parents=True, exist_ok=True)
 
     def execute(
@@ -63,6 +68,7 @@ class BaseScenario(ABC):
 
         manager.prepare()
         result_path = manager.path(f".{self.metadata.scenario_id}.result.json")
+        result_path.unlink(missing_ok=True)
         env = os.environ.copy()
         env["SYSCALL_BENCH_HTTP_URL"] = manager.local_http_url
         command = [
@@ -115,8 +121,14 @@ class BaseScenario(ABC):
             spawned,
             not timed_out and process.returncode not in (0, None),
             surviving,
-            metrics or self.dry_run_metrics(),
+            metrics
+            if result_path.exists()
+            else self.actual_metrics_on_abort(sandbox_dir),
         )
+
+    def actual_metrics_on_abort(self, sandbox_dir: Path) -> dict[str, MetricValue]:
+        """Compute actual impact metrics from disk/registry when worker is killed."""
+        return {}
 
     @abstractmethod
     def run_actions(self, sandbox: SandboxManager) -> dict[str, MetricValue]:

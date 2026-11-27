@@ -31,18 +31,41 @@ class SandboxViolation(ValueError):
     """Raised when a path escapes the configured sandbox."""
 
 
+def default_sandbox_root(purpose: str = "temp", scenario_id: str | None = None) -> Path:
+    """Return an isolated default sandbox root aligned with feature path rules."""
+    if os.name == "nt":
+        if purpose == "userdocs":
+            base = Path.home() / "Documents" / "SyscallBench_Ransomware"
+        else:
+            base = Path(tempfile.gettempdir()) / "SyscallBench"
+    else:
+        folder = "SyscallBench_Ransomware" if purpose == "userdocs" else "SyscallBench"
+        base = Path(tempfile.gettempdir()) / folder
+    return base / scenario_id if scenario_id else base
+
+
+def _is_safe_to_remove(path: Path) -> bool:
+    """Ensure rmtree never targets user home, Documents, Temp root, or drive root."""
+    resolved = path.resolve()
+    if len(resolved.parts) < 2:
+        return False
+    protected = {
+        Path.home().resolve(),
+        (Path.home() / "Documents").resolve(),
+        Path(tempfile.gettempdir()).resolve(),
+    }
+    return resolved not in protected
+
+
 class SandboxManager:
     """Owns filesystem, registry, HTTP, and process cleanup for a scenario."""
 
     REGISTRY_PREFIX = "SyscallBench_"
+    RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    DEFENDER_POLICY_HKCU_PATH = r"Software\Policies\Microsoft\Windows Defender"
 
     def __init__(self, sandbox_dir: Path | None = None, dry_run: bool = False) -> None:
-        default = (
-            Path(r"C:\BenchSandbox")
-            if os.name == "nt"
-            else Path(tempfile.gettempdir()) / "bench_sandbox"
-        )
-        self.root = (sandbox_dir or default).expanduser()
+        self.root = (sandbox_dir or default_sandbox_root("temp")).expanduser()
         self.dry_run = dry_run
         self.tracked_pids: set[int] = set()
         self._server: http.server.ThreadingHTTPServer | None = None
@@ -107,6 +130,38 @@ class SandboxManager:
         except OSError:
             return False
 
+    def has_run_value(self, suffix: str) -> bool:
+        value_name = f"{self.REGISTRY_PREFIX}{suffix}"
+        if self.dry_run or winreg is None or os.name != "nt":
+            return False
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                self.RUN_KEY_PATH,
+                0,
+                winreg.KEY_READ,
+            ) as key:
+                winreg.QueryValueEx(key, value_name)
+                return True
+        except OSError:
+            return False
+
+    def tamper_defender_policy_hkcu(self, suffix: str, value_data: str = "1") -> bool:
+        """Safely write a SyscallBench_* value in HKCU Defender policy key."""
+        value_name = f"{self.REGISTRY_PREFIX}{suffix}"
+        self._registry_values.add(value_name)
+        if self.dry_run or winreg is None or os.name != "nt":
+            return True
+        try:
+            with winreg.CreateKey(
+                winreg.HKEY_CURRENT_USER,
+                self.DEFENDER_POLICY_HKCU_PATH,
+            ) as key:
+                winreg.SetValueEx(key, value_name, 0, winreg.REG_SZ, value_data)
+            return True
+        except OSError:
+            return False
+
     def read_defender_policy(self) -> bool:
         if self.dry_run or winreg is None or os.name != "nt":
             return True
@@ -137,20 +192,23 @@ class SandboxManager:
     def _cleanup_registry(self) -> None:
         if winreg is None or os.name != "nt":
             return
-        with (
-            contextlib.suppress(OSError),
-            winreg.OpenKey(
-                winreg.HKEY_CURRENT_USER,
-                r"Software\Microsoft\Windows\CurrentVersion\Run",
-                0,
-                winreg.KEY_ALL_ACCESS,
-            ) as key,
-        ):
-            for index in range(winreg.QueryInfoKey(key)[1] - 1, -1, -1):
-                name, _, _ = winreg.EnumValue(key, index)
-                if name.startswith(self.REGISTRY_PREFIX):
-                    with contextlib.suppress(OSError):
-                        winreg.DeleteValue(key, name)
+        for key_path in (self.RUN_KEY_PATH, self.DEFENDER_POLICY_HKCU_PATH):
+            with (
+                contextlib.suppress(OSError),
+                winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER,
+                    key_path,
+                    0,
+                    winreg.KEY_ALL_ACCESS,
+                ) as key,
+            ):
+                for index in range(winreg.QueryInfoKey(key)[1] - 1, -1, -1):
+                    name, _, _ = winreg.EnumValue(key, index)
+                    if name.startswith(self.REGISTRY_PREFIX):
+                        with contextlib.suppress(OSError):
+                            winreg.DeleteValue(key, name)
+        with contextlib.suppress(OSError):
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, self.DEFENDER_POLICY_HKCU_PATH)
 
     def cleanup(self) -> None:
         if psutil is not None:
@@ -170,6 +228,6 @@ class SandboxManager:
             self._server.server_close()
             self._server = None
         self._cleanup_registry()
-        if self.root.exists():
+        if self.root.exists() and _is_safe_to_remove(self.root):
             shutil.rmtree(self.root, ignore_errors=True)
         self.tracked_pids.clear()
