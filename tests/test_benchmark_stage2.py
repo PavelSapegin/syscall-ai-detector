@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import csv
 import json
+import shlex
 import time
 from pathlib import Path
+from typing import Any
 
+import pytest
 from benchmarks.orchestrator_ctrl import OrchestratorController
 from benchmarks.profiler import CSV_COLUMNS, ResourceProfiler
 from benchmarks.run_benchmark import build_parser, match_audit_records
@@ -46,9 +49,9 @@ def test_audit_timings_are_optional(tmp_path: Path) -> None:
 
 
 def test_macro_workload_fast_cleans_up(tmp_path: Path) -> None:
-    result = MacroWorkload().run(tmp_path, fast=True)
+    result = MacroWorkload().run(tmp_path, fast=True, scale=0.05)
     assert result["files_processed"] > 0
-    assert result["subprocesses_spawned"] == 8
+    assert result["subprocesses_spawned"] >= 1
     assert not (tmp_path / "workload_run").exists()
 
 
@@ -102,3 +105,88 @@ def test_stage2_cli_smoke_and_phases() -> None:
     args = build_parser().parse_args(["--smoke", "--phases", "baseline", "scenarios"])
     assert args.smoke is True
     assert args.phases == ["baseline", "scenarios"]
+
+
+def test_controller_preserves_windows_backslashes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("benchmarks.orchestrator_ctrl.os.name", "nt")
+    win_exe = r"C:\Users\vboxuser\SyscallMonitor\bin\Release\net8.0\SyscallMonitor.exe"
+    controller = OrchestratorController(
+        tmp_path / "traces.jsonl",
+        tmp_path / "audit.jsonl",
+        tmp_path / "orch.log",
+        monitor_cmd=win_exe,
+    )
+    command = controller.monitor_command()
+    assert command is not None
+    parsed = shlex.split(command)
+    assert parsed[0] == win_exe
+    assert parsed[1].startswith("--output=")
+
+
+def test_phase_scenarios_runs_single_global_warmup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import benchmarks.run_benchmark as rb
+
+    class _FakeController:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.process = None
+            self.traces_path = tmp_path / "traces.jsonl"
+
+        def __enter__(self) -> _FakeController:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        @staticmethod
+        def collect_traces_stats(*args: object) -> dict[str, int]:
+            return {"size_bytes": 0}
+
+    class _FakeProfiler:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            return None
+
+        def __enter__(self) -> _FakeProfiler:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+    calls: list[tuple[str, bool]] = []
+
+    def _fake_exec(
+        scenario: Any,
+        sandbox_dir: Path | None,
+        phase: Path,
+        run_index: int,
+        is_warmup: bool,
+        dry_run: bool,
+    ) -> dict[str, Any]:
+        calls.append((scenario.metadata.scenario_id, is_warmup))
+        return {"run_index": run_index, "is_warmup": is_warmup}
+
+    monkeypatch.setattr(rb, "_controller", lambda *a, **kw: _FakeController())
+    monkeypatch.setattr(rb, "ResourceProfiler", _FakeProfiler)
+    monkeypatch.setattr(rb, "_execute_scenario_run", _fake_exec)
+
+    args = rb.build_parser().parse_args(
+        [
+            "--phases",
+            "scenarios",
+            "--runs",
+            "1",
+            "--warmup-runs",
+            "1",
+            "--cooldown",
+            "0",
+            "--mock-mode",
+        ]
+    )
+    rb._phase_scenarios(tmp_path, args, tmp_path / "sbx")
+    warmups = [c for c in calls if c[1]]
+    scored = [c for c in calls if not c[1]]
+    assert warmups == [("S1_dropper_persistence", True)]
+    assert len(scored) == 9

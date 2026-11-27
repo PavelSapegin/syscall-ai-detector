@@ -68,3 +68,40 @@ def test_explicit_descendants_kill(
     all_terminated = set(results["killed"]) | set(results["already_dead"])
     assert proc1.pid in all_terminated
     assert proc2.pid in all_terminated
+
+
+def test_taskkill_marks_terminated_pids_as_killed(monkeypatch: object) -> None:
+    """PIDs alive before taskkill and dead after must be recorded in killed."""
+    import pytest
+
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+    alive = {101: True, 102: True, 103: False}
+
+    class _FakeProc:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+        def children(self, recursive: bool = True) -> list[_FakeProc]:
+            return [_FakeProc(102)] if self.pid == 101 else []
+
+    class _FakeRunResult:
+        returncode = 0
+        stdout = "SUCCESS"
+        stderr = ""
+
+    def _fake_run(*args: object, **kwargs: object) -> _FakeRunResult:
+        alive[101] = False
+        alive[102] = False
+        return _FakeRunResult()
+
+    monkeypatch.setattr("src.orchestrator.response.sys.platform", "win32")
+    monkeypatch.setattr("src.orchestrator.response.psutil.Process", _FakeProc)
+    monkeypatch.setattr(
+        "src.orchestrator.response.psutil.pid_exists", lambda pid: alive.get(pid, False)
+    )
+    monkeypatch.setattr("src.orchestrator.response.subprocess.run", _fake_run)
+
+    results = ResponseEngine.terminate_process_tree(101, known_descendant_pids={103})
+    assert sorted(results["killed"]) == [101, 102]
+    assert results["already_dead"] == [103]
+    assert results["failed"] == []

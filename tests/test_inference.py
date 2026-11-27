@@ -133,3 +133,22 @@ def test_cascade_custom_threshold_override_all(repo_root: Path) -> None:
     engine = InferenceEngine(model_path=model_paths, custom_threshold=0.888)
     assert engine.get_threshold(5.0) == 0.888
     assert engine.get_threshold(10.0) == 0.888
+
+
+def test_inference_prefers_edr_threshold_over_f1(
+    default_model_path: Path, tmp_path: Path
+) -> None:
+    if not default_model_path.exists():
+        pytest.skip("Model file not found")
+    metrics_file = tmp_path / "metrics.json"
+    metrics_file.write_text(
+        json.dumps(
+            {
+                "optimal_threshold_edr": 0.777,
+                "optimal_threshold_f1": 0.444,
+            }
+        ),
+        encoding="utf-8",
+    )
+    engine = InferenceEngine(model_path=default_model_path, metrics_path=metrics_file)
+    assert engine.threshold == pytest.approx(0.777)

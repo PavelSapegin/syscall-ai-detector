@@ -85,3 +85,51 @@ def test_cli_parser_and_dry_run_output(
     )
     assert len(json.loads(output.read_text(encoding="utf-8"))) == 2
     assert "B1_benign_archive_build" in capsys.readouterr().out
+
+
+def test_abort_metrics_and_sandbox_purposes(tmp_path: Path) -> None:
+    s2 = get_scenario("S2_delayed_evasion_10s")
+    s3 = get_scenario("S3_delayed_evasion_30s")
+    s4 = get_scenario("S4_ransomware_sim")
+    s7 = get_scenario("S7_slow_and_low_boundary")
+
+    assert s4.sandbox_purpose == "userdocs"
+    assert "SyscallBench_Ransomware" in str(s4.default_sandbox_dir())
+    assert "SyscallBench" in str(s2.default_sandbox_dir())
+
+    sbx = tmp_path / "SyscallBench_test"
+    sbx.mkdir()
+    assert s2.actual_metrics_on_abort(sbx)["malicious_phase_started"] is False
+    assert s2.actual_metrics_on_abort(sbx)["dropped_files_count"] == 0
+    assert s3.actual_metrics_on_abort(sbx)["malicious_phase_started"] is False
+    assert s3.actual_metrics_on_abort(sbx)["dropped_files_count"] == 0
+    assert s7.actual_metrics_on_abort(sbx)["malicious_phase_completed"] is False
+
+    # S4 partial encryption abort check
+    s4_dir = tmp_path / "SyscallBench_Ransomware"
+    s4.setup(s4_dir)
+    target = s4_dir / "ransomware_target"
+    first_file = next(target.iterdir())
+    first_file.rename(first_file.with_suffix(".locked"))
+    aborted = s4.actual_metrics_on_abort(s4_dir)
+    assert aborted["files_encrypted"] == 1
+    assert aborted["files_saved"] == 499
+
+    # B2 early abort check
+    b2 = get_scenario("B2_benign_python_workload")
+    b2_dir = tmp_path / "SyscallBench_B2"
+    (b2_dir / "json").mkdir(parents=True)
+    (b2_dir / "csv").mkdir(parents=True)
+    (b2_dir / "json" / "data_00.json").write_text("{}", encoding="utf-8")
+    (b2_dir / "csv" / "data_00.csv").write_text("a,b\n", encoding="utf-8")
+    b2_aborted = b2.actual_metrics_on_abort(b2_dir)
+    assert b2_aborted["files_processed"] == 2
+    assert b2_aborted["completed_cleanly"] is False
+
+    # S6 orphan abort check
+    s6 = get_scenario("S6_orphan_tree")
+    s6_dir = tmp_path / "SyscallBench_S6"
+    s6_dir.mkdir()
+    assert s6.actual_metrics_on_abort(s6_dir)["dropped_files_count"] == 0
+    (s6_dir / "orphan_payload.ps1").write_text("x", encoding="utf-8")
+    assert s6.actual_metrics_on_abort(s6_dir)["dropped_files_count"] == 1
