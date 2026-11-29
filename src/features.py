@@ -26,6 +26,17 @@ LOL_BINS = {
     "taskkill",
 }
 
+RECON_BINS = {
+    "whoami",
+    "tasklist",
+    "systeminfo",
+    "ipconfig",
+    "netstat",
+    "nltest",
+    "quser",
+    "qwinsta",
+}
+
 TCPIP_PREFIX = "TcpIp"
 
 _NAN_PRESERVING_EXACT = frozenset(
@@ -35,7 +46,7 @@ _NAN_PRESERVING_PREFIXES = ("t_first_", "iat_", "mean_")
 _EXCLUDED_DYNAMIC_EVENT_COUNTS = frozenset(
     {"FileIOCreate", "FileIOWrite", "RegistryCreate", "RegistrySetValue"}
 )
-_EXCLUDED_T_FIRST_EVENTS = frozenset({"ProcessStart", "ProcessStop"})
+_EXCLUDED_T_FIRST_EVENTS = frozenset({"ProcessStart", "ProcessStop", "FileIOCreate"})
 
 
 def is_nan_preserving_feature(name: str) -> bool:
@@ -179,12 +190,20 @@ def extract_features(
 
     n_lolbin = {f"n_lolbin_{name}": 0 for name in LOL_BINS}
     has_lolbin = {f"has_lolbin_{name}": 0 for name in LOL_BINS}
+    n_recon_bins = 0
+    seen_recon_bins: set[str] = set()
     for e in procstarts:
         img = _basename(e.get("ImageFileName", ""))
         for name in LOL_BINS:
             if img == name or img.endswith(name + ".exe"):
                 n_lolbin[f"n_lolbin_{name}"] += 1
                 has_lolbin[f"has_lolbin_{name}"] = 1
+        for rname in RECON_BINS:
+            if img in (rname, f"{rname}.exe"):
+                n_recon_bins += 1
+                seen_recon_bins.add(rname)
+    n_lolbin_total = sum(n_lolbin.values())
+    n_unique_recon_bins = len(seen_recon_bins)
 
     fio_create = [e for e in base_events if e.get("EventType") == "FileIOCreate"]
     fio_write = [e for e in base_events if e.get("EventType") == "FileIOWrite"]
@@ -260,14 +279,15 @@ def extract_features(
     frac_path_appdata_other = path_frac(
         lambda p: "\\appdata\\roaming" in p or "\\appdata\\local" in p
     )
-    frac_path_userdocs = path_frac(
-        lambda p: (
-            "\\users" in p
-            and any(
-                x in p
-                for x in ["\\documents", "\\desktop", "\\downloads", "\\pictures"]
-            )
+
+    def _is_userdocs_path(p: str) -> bool:
+        return "\\users" in p and any(
+            x in p for x in ["\\documents", "\\desktop", "\\downloads", "\\pictures"]
         )
+
+    frac_path_userdocs = path_frac(_is_userdocs_path)
+    n_unique_files_written_userdocs = sum(
+        1 for fn in unique_files_written if _is_userdocs_path(fn.lower())
     )
     frac_path_startup = path_frac(lambda p: "\\startup" in p)
     frac_path_unc = path_frac(lambda p: p.startswith("\\\\"))
@@ -342,7 +362,7 @@ def extract_features(
     n_reg_defender_tamper = sum(
         1
         for k in unique_reg_keys
-        if "policies\\microsoft\\windows defender" in k.lower()
+        if "windows defender" in k.lower() or "services\\windefend" in k.lower()
     )
     frac_reg_hklm = sum(
         1 for k in unique_reg_keys if k.upper().startswith("HKLM")
@@ -383,10 +403,14 @@ def extract_features(
         "spawn_rate": spawn_rate,
         **n_lolbin,
         **has_lolbin,
+        "n_lolbin_total": n_lolbin_total,
+        "n_recon_bins": n_recon_bins,
+        "n_unique_recon_bins": n_unique_recon_bins,
         "n_fio_create": n_fio_create,
         "n_fio_write": n_fio_write,
         "n_unique_files_created": n_unique_files_created,
         "n_unique_files_written": n_unique_files_written,
+        "n_unique_files_written_userdocs": n_unique_files_written_userdocs,
         "n_unique_dirs_written": n_unique_dirs_written,
         "bytes_written_total": bytes_written_total,
         "iosize_mean": iosize_mean,

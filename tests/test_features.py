@@ -96,3 +96,73 @@ def test_nan_preserving_convention() -> None:
     assert math.isnan(normalize_feature_value("iosize_mean", float("nan")))
     assert normalize_feature_value("n_fio_create", None) == 0.0
     assert normalize_feature_value("n_fio_create", float("nan")) == 0.0
+
+
+def test_recon_defender_userdocs_and_excluded_t_first() -> None:
+    t0 = datetime(2026, 11, 27, 0, 0, 0)
+    events = [
+        {
+            "Timestamp": "2026-11-27 00:00:00.000000",
+            "EventType": "ProcessStart",
+            "ProcessID": 100,
+            "ParentProcessID": 1,
+            "ImageFileName": "cmd.exe",
+        },
+        {
+            "Timestamp": "2026-11-27 00:00:00.100000",
+            "EventType": "ProcessStart",
+            "ProcessID": 101,
+            "ParentProcessID": 100,
+            "ImageFileName": "whoami.exe",
+        },
+        {
+            "Timestamp": "2026-11-27 00:00:00.200000",
+            "EventType": "ProcessStart",
+            "ProcessID": 102,
+            "ParentProcessID": 100,
+            "ImageFileName": "tasklist.exe",
+        },
+        {
+            "Timestamp": "2026-11-27 00:00:00.300000",
+            "EventType": "ProcessStart",
+            "ProcessID": 103,
+            "ParentProcessID": 100,
+            "ImageFileName": "whoami.exe",
+        },
+        {
+            "Timestamp": "2026-11-27 00:00:00.400000",
+            "EventType": "RegistryCreate",
+            "ProcessID": 100,
+            "KeyName": r"HKU\S-1-5-21\SOFTWARE\POLICIES\MICROSOFT\WINDOWS DEFENDER",
+        },
+        {
+            "Timestamp": "2026-11-27 00:00:00.500000",
+            "EventType": "FileIOCreate",
+            "ProcessID": 100,
+            "FileName": r"C:\Users\alice\Documents\note.txt",
+        },
+        {
+            "Timestamp": "2026-11-27 00:00:00.600000",
+            "EventType": "FileIOWrite",
+            "ProcessID": 100,
+            "FileName": r"C:\Users\alice\Documents\note.txt",
+            "IoSize": 128,
+        },
+        {
+            "Timestamp": "2026-11-27 00:00:00.700000",
+            "EventType": "FileIOWrite",
+            "ProcessID": 100,
+            "FileName": r"C:\Windows\Temp\scratch.tmp",
+            "IoSize": 64,
+        },
+    ]
+    feats = extract_features(events, t0, 5.0)
+    assert "t_first_FileIOCreate" not in feats
+    assert "t_first_FileIOWrite" in feats
+    assert feats["n_lolbin_total"] == 1
+    assert feats["n_recon_bins"] == 3
+    assert feats["n_unique_recon_bins"] == 2
+    assert feats["n_reg_defender_tamper"] == 1
+    assert feats["n_unique_files_written_userdocs"] == 1
+    assert is_nan_preserving_feature("n_recon_bins") is False
+    assert is_nan_preserving_feature("n_unique_files_written_userdocs") is False

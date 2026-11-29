@@ -1,0 +1,486 @@
+"""Matplotlib/Seaborn chart generation for Stage 3 benchmark reports."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import matplotlib
+
+matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt
+import numpy as np
+import seaborn as sns
+
+
+def _configure_style() -> None:
+    sns.set_theme(style="whitegrid")
+    plt.rcParams.update(
+        {
+            "font.size": 10,
+            "axes.titlesize": 11,
+            "axes.labelsize": 10,
+            "xtick.labelsize": 9,
+            "ytick.labelsize": 9,
+            "legend.fontsize": 9,
+        }
+    )
+
+
+def _save_fig(fig: plt.Figure, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=180, bbox_inches="tight")
+    plt.close(fig)
+
+
+def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
+    """Generate overhead_comparison.png if baseline/overhead data is available."""
+    overhead = summary.get("system_overhead") or {}
+    if not overhead.get("available"):
+        return False
+
+    macro = overhead.get("macro_workload") or {}
+    idle = overhead.get("idle") or {}
+    over_idle = idle.get("overhead") or {}
+    has_macro = bool(macro.get("available"))
+    has_idle = bool(over_idle.get("available"))
+    if not has_macro and not has_idle:
+        return False
+
+    _configure_style()
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.6))
+    ax_macro, ax_cpu, ax_ram = axes
+
+    # Panel A: MacroWorkload duration (Baseline vs Active)
+    if has_macro:
+        base_d = macro.get("baseline_durations") or {}
+        over_d = macro.get("overhead_durations") or {}
+        labels: list[str] = []
+        medians: list[float] = []
+        low_err: list[float] = []
+        high_err: list[float] = []
+        colors: list[str] = []
+        for label, stats, color in (
+            ("Baseline", base_d, "#4C72B0"),
+            ("Active (Детектор)", over_d, "#DD8452"),
+        ):
+            p50 = stats.get("p50")
+            if p50 is not None:
+                p50_f = float(p50)
+                raw_min = stats.get("min")
+                raw_max = stats.get("max")
+                mn = float(raw_min) if raw_min is not None else p50_f
+                mx = float(raw_max) if raw_max is not None else p50_f
+                labels.append(label)
+                medians.append(p50_f)
+                low_err.append(max(0.0, p50_f - mn))
+                high_err.append(max(0.0, mx - p50_f))
+                colors.append(color)
+        if labels:
+            x = np.arange(len(labels))
+            bars = ax_macro.bar(
+                x,
+                medians,
+                yerr=[low_err, high_err],
+                capsize=5,
+                color=colors,
+                width=0.52,
+            )
+            ax_macro.set_xticks(x)
+            ax_macro.set_xticklabels(labels)
+            for bar, med in zip(bars, medians, strict=True):
+                ax_macro.text(
+                    bar.get_x() + bar.get_width() / 2.0,
+                    med,
+                    f"{med:.2f} с",
+                    ha="center",
+                    va="bottom",
+                    fontsize=9,
+                    fontweight="bold",
+                )
+            slowdown = macro.get("slowdown_p50_pct")
+            if slowdown is not None:
+                sign = "+" if slowdown >= 0 else ""
+                ax_macro.set_title(f"MacroWorkload (медиана, {sign}{slowdown:.2f}%)")
+            else:
+                ax_macro.set_title("MacroWorkload (время выполнения)")
+            ax_macro.set_ylabel("Время, с")
+        else:
+            ax_macro.set_title("MacroWorkload (нет данных)")
+    else:
+        ax_macro.set_title("MacroWorkload (нет данных)")
+        ax_macro.axis("off")
+
+    # Panel B: CPU (%_norm) & Panel C: RAM (MB) for Monitor vs Orchestrator
+    mon_idle_cpu = ((over_idle.get("monitor") or {}).get("cpu_pct_norm") or {}).get(
+        "p50"
+    ) or 0.0
+    orch_idle_cpu = (
+        (over_idle.get("orchestrator") or {}).get("cpu_pct_norm") or {}
+    ).get("p50") or 0.0
+    mon_idle_ram = ((over_idle.get("monitor") or {}).get("ram_rss_mb") or {}).get(
+        "p50"
+    ) or 0.0
+    orch_idle_ram = ((over_idle.get("orchestrator") or {}).get("ram_rss_mb") or {}).get(
+        "p50"
+    ) or 0.0
+
+    macro_proc = macro.get("overhead_process_resources") or {}
+    has_macro_proc = bool(macro_proc.get("available"))
+
+    groups = ["Idle"]
+    mon_cpu_vals = [float(mon_idle_cpu)]
+    orch_cpu_vals = [float(orch_idle_cpu)]
+    mon_ram_vals = [float(mon_idle_ram)]
+    orch_ram_vals = [float(orch_idle_ram)]
+
+    if has_macro_proc:
+        groups.append("MacroWorkload")
+        mon_cpu_vals.append(
+            float((macro_proc.get("monitor_cpu_pct_norm") or {}).get("p50") or 0.0)
+        )
+        orch_cpu_vals.append(
+            float((macro_proc.get("orchestrator_cpu_pct_norm") or {}).get("p50") or 0.0)
+        )
+        mon_ram_vals.append(
+            float((macro_proc.get("monitor_ram_rss_mb") or {}).get("p50") or 0.0)
+        )
+        orch_ram_vals.append(
+            float((macro_proc.get("orchestrator_ram_rss_mb") or {}).get("p50") or 0.0)
+        )
+
+    gx = np.arange(len(groups))
+    width = 0.34
+    ax_cpu.bar(
+        gx - width / 2, mon_cpu_vals, width, label="SyscallMonitor.exe", color="#55A868"
+    )
+    ax_cpu.bar(
+        gx + width / 2,
+        orch_cpu_vals,
+        width,
+        label="Orchestrator (python)",
+        color="#4C72B0",
+    )
+    ax_cpu.set_xticks(gx)
+    ax_cpu.set_xticklabels(groups)
+    ax_cpu.set_ylabel("CPU (% norm, p50)")
+    ax_cpu.set_title("Потребление CPU детектором")
+    ax_cpu.legend(loc="upper left")
+
+    ax_ram.bar(
+        gx - width / 2, mon_ram_vals, width, label="SyscallMonitor.exe", color="#55A868"
+    )
+    ax_ram.bar(
+        gx + width / 2,
+        orch_ram_vals,
+        width,
+        label="Orchestrator (python)",
+        color="#4C72B0",
+    )
+    ax_ram.set_xticks(gx)
+    ax_ram.set_xticklabels(groups)
+    ax_ram.set_ylabel("RAM RSS (МБ, p50)")
+    ax_ram.set_title("Потребление RAM детектором")
+    ax_ram.legend(loc="upper left")
+
+    fig.suptitle("Системные накладные расходы (Baseline vs Overhead)", y=1.03)
+    fig.tight_layout()
+    _save_fig(fig, out_path)
+    return True
+
+
+def generate_latency_chart(summary: dict[str, Any], out_path: Path) -> bool:
+    """Generate latency_breakdown.png if detection timings are available."""
+    scenarios = summary.get("scenarios") or {}
+    lb = scenarios.get("latency_breakdown") or {}
+    if not lb.get("available") or not lb.get("n_detections"):
+        return False
+
+    _configure_style()
+    fig, ax = plt.subplots(figsize=(10.5, 4.2))
+
+    def _stat(key: str, stat: str) -> float:
+        val = (lb.get(key) or {}).get(stat)
+        return float(val) if val is not None else 0.0
+
+    percentiles = [("p50 (медиана)", "p50"), ("p95", "p95")]
+    y = np.arange(len(percentiles))
+    labels = [p[0] for p in percentiles]
+
+    jitter = np.array([_stat("scheduling_jitter_ms", p[1]) for p in percentiles])
+    ml_pipe = np.array(
+        [
+            _stat("hunt_ms", p[1])
+            + _stat("features_ms", p[1])
+            + _stat("inference_ms", p[1])
+            for p in percentiles
+        ]
+    )
+    kill = np.array([_stat("kill_ms", p[1]) for p in percentiles])
+    tail = np.array([_stat("external_kill_tail_ms", p[1]) for p in percentiles])
+
+    segments = [
+        ("Scheduling Jitter", jitter, "#4C72B0"),
+        ("ML-конвейер (Hunt+Features+XGBoost)", ml_pipe, "#55A868"),
+        ("Response (taskkill)", kill, "#DD8452"),
+        ("Внешний хвост до исчезновения PID", tail, "#C44E52"),
+    ]
+
+    left = np.zeros(len(percentiles))
+    for seg_label, values, color in segments:
+        ax.barh(y, values, left=left, height=0.45, label=seg_label, color=color)
+        for idx, val in enumerate(values):
+            if val >= 25.0:
+                ax.text(
+                    left[idx] + val / 2.0,
+                    y[idx],
+                    f"{val:.1f} мс",
+                    ha="center",
+                    va="center",
+                    color="white",
+                    fontsize=8.5,
+                    fontweight="bold",
+                )
+        left = left + values
+
+    for idx, total in enumerate(left):
+        ax.text(
+            total + max(10.0, total * 0.02),
+            y[idx],
+            f"Итого: {total:.1f} мс (ML: {ml_pipe[idx]:.1f} мс)",
+            ha="left",
+            va="center",
+            fontsize=9,
+            fontweight="bold",
+        )
+
+    ax.set_yticks(y)
+    ax.set_yticklabels(labels)
+    ax.set_xlim(0, max(100.0, float(np.max(left)) * 1.28))
+    ax.set_xlabel("Задержка сверх рубежа, мс")
+    ax.set_title("Разбивка задержки детекции и реагирования сверх рубежа")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.18), ncol=2)
+    fig.tight_layout()
+    _save_fig(fig, out_path)
+    return True
+
+
+def generate_ram_stability_chart(summary: dict[str, Any], out_path: Path) -> bool:
+    """Generate ram_stability.png if scenarios metrics time series exists."""
+    scenarios = summary.get("scenarios") or {}
+    ram = scenarios.get("ram_stability") or {}
+    series = ram.get("series") or []
+    if not ram.get("available") or not series:
+        return False
+
+    times = [float(p["elapsed_min"]) for p in series]
+    orch = [p.get("orch_ram_rss_mb") for p in series]
+    mon = [p.get("mon_ram_rss_mb") for p in series]
+    if not any(v is not None for v in orch) and not any(v is not None for v in mon):
+        return False
+
+    _configure_style()
+    fig, ax = plt.subplots(figsize=(10.5, 4.5))
+
+    orch_pts = [
+        (t, float(v)) for t, v in zip(times, orch, strict=True) if v is not None
+    ]
+    mon_pts = [(t, float(v)) for t, v in zip(times, mon, strict=True) if v is not None]
+
+    if orch_pts:
+        tx, ty = zip(*orch_pts, strict=True)
+        ax.plot(tx, ty, label="Orchestrator (python.exe)", color="#4C72B0", lw=1.8)
+        if len(tx) >= 2 and (max(tx) - min(tx)) > 1e-9:
+            slope, intercept = np.polyfit(tx, ty, 1)
+            ax.plot(
+                tx,
+                np.asarray(tx) * slope + intercept,
+                "--",
+                color="#4C72B0",
+                alpha=0.6,
+                label=f"Тренд Orchestrator ({slope:+.2f} МБ/мин)",
+            )
+
+    if mon_pts:
+        mx, my = zip(*mon_pts, strict=True)
+        ax.plot(mx, my, label="SyscallMonitor.exe", color="#55A868", lw=1.8)
+        if len(mx) >= 2 and (max(mx) - min(mx)) > 1e-9:
+            slope, intercept = np.polyfit(mx, my, 1)
+            ax.plot(
+                mx,
+                np.asarray(mx) * slope + intercept,
+                "--",
+                color="#55A868",
+                alpha=0.6,
+                label=f"Тренд Monitor ({slope:+.2f} МБ/мин)",
+            )
+
+    orch_delta = (ram.get("orchestrator") or {}).get("delta_mb")
+    mon_delta = (ram.get("monitor") or {}).get("delta_mb")
+    notes: list[str] = []
+    if orch_delta is not None:
+        notes.append(f"ΔRAM Orchestrator: {orch_delta:+.2f} МБ")
+    if mon_delta is not None:
+        notes.append(f"ΔRAM Monitor: {mon_delta:+.2f} МБ")
+    if notes:
+        ax.text(
+            0.02,
+            0.95,
+            "\n".join(notes),
+            transform=ax.transAxes,
+            va="top",
+            ha="left",
+            bbox={"boxstyle": "round", "facecolor": "white", "alpha": 0.85},
+            fontsize=9,
+        )
+
+    ax.set_xlabel("Время от старта фазы сценариев, мин")
+    ax.set_ylabel("RAM RSS, МБ")
+    ax.set_title("Стабильность потребления памяти (ProcessRegistry & SyscallMonitor)")
+    ax.legend(loc="upper right")
+    fig.tight_layout()
+    _save_fig(fig, out_path)
+    return True
+
+
+def generate_scenarios_chart(summary: dict[str, Any], out_path: Path) -> bool:
+    """Generate scenarios_ttn_and_damage.png if scenario runs exist."""
+    scenarios_block = summary.get("scenarios") or {}
+    scenarios_list = scenarios_block.get("scenarios") or []
+    if not scenarios_block.get("available") or not scenarios_list:
+        return False
+
+    malware_items = [s for s in scenarios_list if s.get("category") == "malware"]
+    s4_item = next(
+        (s for s in scenarios_list if s.get("scenario_id") == "S4_ransomware_sim"),
+        None,
+    )
+    if not malware_items and s4_item is None:
+        return False
+
+    _configure_style()
+    fig, (ax_ttn, ax_s4) = plt.subplots(1, 2, figsize=(13.5, 4.8))
+
+    # Panel A: external_ttn_sec for malware scenarios
+    if malware_items:
+        y_pos = np.arange(len(malware_items))
+        for idx, item in enumerate(malware_items):
+            raw_vals = [float(v) for v in (item.get("raw_ttn_sec") or [])]
+            if raw_vals:
+                ax_ttn.scatter(
+                    raw_vals,
+                    [idx] * len(raw_vals),
+                    color="#4C72B0",
+                    alpha=0.75,
+                    s=45,
+                    zorder=3,
+                    label="Отдельные прогоны" if idx == 0 else None,
+                )
+            p50 = (item.get("ttn_sec") or {}).get("p50")
+            if p50 is not None:
+                ax_ttn.scatter(
+                    [float(p50)],
+                    [idx],
+                    color="#C44E52",
+                    marker="D",
+                    s=70,
+                    zorder=4,
+                    label="Медиана (p50)" if idx == 0 else None,
+                )
+        for h_sec, style in ((5.0, "--"), (10.0, "-."), (30.0, ":")):
+            ax_ttn.axvline(h_sec, color="gray", linestyle=style, alpha=0.7, lw=1.2)
+            ax_ttn.text(
+                h_sec,
+                len(malware_items) - 0.35,
+                f"{int(h_sec)}с",
+                ha="center",
+                va="bottom",
+                fontsize=8.5,
+                color="dimgray",
+            )
+        ax_ttn.set_yticks(y_pos)
+        ax_ttn.set_yticklabels([str(s.get("scenario_id")) for s in malware_items])
+        ax_ttn.invert_yaxis()
+        ax_ttn.set_xlabel("Время нейтрализации (external_ttn_sec), с")
+        ax_ttn.set_title("Время нейтрализации угроз (S1-S6)")
+        ax_ttn.legend(loc="lower right")
+    else:
+        ax_ttn.set_title("Нет malware-сценариев")
+        ax_ttn.axis("off")
+
+    # Panel B: S4 Damage Containment
+    if s4_item and s4_item.get("impact_per_run"):
+        per_run = s4_item["impact_per_run"]
+        run_labels = [f"Прогон {i + 1}" for i in range(len(per_run))]
+        saved_pcts: list[float] = []
+        enc_pcts: list[float] = []
+        for imp in per_run:
+            total = float(imp.get("files_total") or 0.0)
+            saved = float(imp.get("files_saved") or 0.0)
+            enc = float(imp.get("files_encrypted") or 0.0)
+            if total > 0:
+                s_pct = saved / total * 100.0
+                e_pct = enc / total * 100.0
+            else:
+                s_pct = float(imp.get("saved_ratio_pct") or 0.0)
+                e_pct = max(0.0, 100.0 - s_pct)
+            saved_pcts.append(s_pct)
+            enc_pcts.append(e_pct)
+
+        x = np.arange(len(run_labels))
+        ax_s4.bar(x, saved_pcts, label="Спасено (%)", color="#55A868", width=0.55)
+        ax_s4.bar(
+            x,
+            enc_pcts,
+            bottom=saved_pcts,
+            label="Зашифровано (%)",
+            color="#C44E52",
+            width=0.55,
+        )
+        for idx, s_pct in enumerate(saved_pcts):
+            ax_s4.text(
+                x[idx],
+                min(95.0, s_pct / 2.0 + 3.0),
+                f"{s_pct:.1f}%",
+                ha="center",
+                va="center",
+                color="white",
+                fontsize=8.5,
+                fontweight="bold",
+            )
+        ax_s4.set_xticks(x)
+        ax_s4.set_xticklabels(run_labels)
+        ax_s4.set_ylim(0, 108)
+        ax_s4.set_ylabel("Доля файлов, %")
+        ax_s4.set_title("S4 Ransomware: Damage Containment")
+        ax_s4.legend(loc="lower right")
+    else:
+        ax_s4.set_title("S4 Ransomware: нет данных")
+        ax_s4.axis("off")
+
+    fig.tight_layout()
+    _save_fig(fig, out_path)
+    return True
+
+
+def generate_all_charts(summary: dict[str, Any], output_dir: Path) -> dict[str, str]:
+    """Generate all applicable charts into output_dir/charts/ and return rel paths."""
+    charts_dir = Path(output_dir) / "charts"
+    generated: dict[str, str] = {}
+
+    specs = (
+        ("overhead_comparison", "overhead_comparison.png", generate_overhead_chart),
+        ("latency_breakdown", "latency_breakdown.png", generate_latency_chart),
+        ("ram_stability", "ram_stability.png", generate_ram_stability_chart),
+        (
+            "scenarios_ttn_and_damage",
+            "scenarios_ttn_and_damage.png",
+            generate_scenarios_chart,
+        ),
+    )
+    for key, filename, fn in specs:
+        target = charts_dir / filename
+        if fn(summary, target):
+            generated[key] = f"charts/{filename}"
+    return generated

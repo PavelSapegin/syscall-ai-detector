@@ -130,3 +130,84 @@ def test_build_matrix_with_dummy_schema(dummy_features_json: Path) -> None:
     dmatrix, _ = adapter.build_feature_matrix(events, now, 2.0)
     assert dmatrix.num_row() == 1
     assert dmatrix.num_col() == len(adapter.reference_features)
+
+
+def test_missing_t_first_features_are_nan_in_dmatrix_and_shap(
+    tmp_path: Path,
+) -> None:
+    """Process without FileIOWrite/RegistryCreate must have NaN for t_first_*."""
+    import numpy as np
+    import xgboost as xgb
+    from benchmarks.diagnose_shap import explain_dmatrix
+
+    schema = [
+        "n_events",
+        "t_first_FileIOWrite",
+        "t_first_RegistryCreate",
+        "t_first_RegistrySetValue",
+    ]
+    schema_path = tmp_path / "schema.json"
+    schema_path.write_text(json.dumps(schema), encoding="utf-8")
+
+    adapter = FeaturesAdapter(schema_path)
+    now = datetime.now()
+    events = [
+        {
+            "Timestamp": now.strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "ProcessStart",
+            "ProcessID": 5848,
+            "ParentProcessID": 1,
+            "ImageFileName": "python.exe",
+        }
+    ]
+    dmatrix, raw_features = adapter.build_feature_matrix(events, now, 10.0)
+
+    # Train a booster where NaN vs 0.0 for t_first_FileIOWrite split differently
+    import pandas as pd
+
+    df = pd.DataFrame(
+        [
+            {
+                "n_events": 1.0,
+                "t_first_FileIOWrite": np.nan,
+                "t_first_RegistryCreate": np.nan,
+                "t_first_RegistrySetValue": np.nan,
+            },
+            {
+                "n_events": 1.0,
+                "t_first_FileIOWrite": 0.0,
+                "t_first_RegistryCreate": 0.0,
+                "t_first_RegistrySetValue": 0.0,
+            },
+        ]
+        * 10,
+        dtype=np.float32,
+    )
+    booster = xgb.train(
+        {"max_depth": 2, "min_child_weight": 1, "objective": "binary:logistic"},
+        xgb.DMatrix(df, label=[0, 1] * 10, feature_names=schema),
+        num_boost_round=10,
+    )
+    p_missing = float(booster.predict(dmatrix)[0])
+    zero_dm = xgb.DMatrix(
+        pd.DataFrame(
+            [
+                {
+                    "n_events": 1.0,
+                    "t_first_FileIOWrite": 0.0,
+                    "t_first_RegistryCreate": 0.0,
+                    "t_first_RegistrySetValue": 0.0,
+                }
+            ],
+            dtype=np.float32,
+        ),
+        feature_names=schema,
+    )
+    p_zero = float(booster.predict(zero_dm)[0])
+    assert p_missing < 0.25
+    assert p_zero > 0.75
+
+    res = explain_dmatrix(booster, dmatrix, schema, raw_features, top_n=10)
+    for item in res["top_malicious"] + res["top_benign"]:
+        if item["feature"].startswith("t_first_"):
+            assert np.isnan(item["value"])

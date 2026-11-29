@@ -35,6 +35,7 @@ def test_load_dataset_excludes_process_counts_and_normalizes_nan(
                 "n_ProcessStop": 0,
                 "n_fio_create": np.nan,
                 "t_first_FileIOCreate": np.nan,
+                "t_first_FileIOWrite": np.nan,
                 "iosize_mean": np.nan,
             }
         ]
@@ -45,8 +46,9 @@ def test_load_dataset_excludes_process_counts_and_normalizes_nan(
     X, _, _, feature_cols, _ = load_dataset(csv_path, horizon=5)
     assert "n_ProcessStart" not in feature_cols
     assert "n_ProcessStop" not in feature_cols
+    assert "t_first_FileIOCreate" not in feature_cols
     assert X["n_fio_create"].iloc[0] == 0.0
-    assert math.isnan(float(X["t_first_FileIOCreate"].iloc[0]))
+    assert math.isnan(float(X["t_first_FileIOWrite"].iloc[0]))
     assert math.isnan(float(X["iosize_mean"].iloc[0]))
 
 
