@@ -5,6 +5,7 @@ import json
 import shlex
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -110,7 +111,7 @@ def test_stage2_cli_smoke_and_phases() -> None:
 def test_controller_preserves_windows_backslashes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("benchmarks.orchestrator_ctrl.os.name", "nt")
+    monkeypatch.setattr("benchmarks.orchestrator_ctrl.os", SimpleNamespace(name="nt"))
     win_exe = r"C:\Users\vboxuser\SyscallMonitor\bin\Release\net8.0\SyscallMonitor.exe"
     controller = OrchestratorController(
         tmp_path / "traces.jsonl",
