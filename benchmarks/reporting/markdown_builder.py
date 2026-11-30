@@ -200,17 +200,22 @@ def build_markdown_report(
             )
 
         audit = overhead.get("audit") or {}
-        if audit.get("available") and (audit.get("total_evaluations") or 0) > 0:
+        if not audit.get("available"):
+            lines.append(
+                "- **Проверка FP под нагрузкой (`overhead/audit.jsonl`):** "
+                "данные аудита отсутствуют"
+            )
+        elif (audit.get("total_evaluations") or 0) == 0:
+            lines.append(
+                "- **Проверка FP под нагрузкой (`overhead/audit.jsonl`):** "
+                "всего оценок=0 (ни один процесс не достиг первого горизонта)"
+            )
+        else:
             lines.append(
                 f"- **Проверка FP под нагрузкой (`overhead/audit.jsonl`):** "
                 f"всего оценок={audit.get('total_evaluations', 0)}, "
                 f"BENIGN={audit.get('benign_count', 0)}, "
                 f"MALICIOUS (FP)={audit.get('malicious_fp_count', 0)}"
-            )
-        else:
-            lines.append(
-                "- **Проверка FP под нагрузкой (`overhead/audit.jsonl`):** "
-                "0 оценок — процессы не достигли горизонта 5с"
             )
         lines.append("")
 
@@ -281,20 +286,6 @@ def build_markdown_report(
                 f"{_fmt_num(st.get('max'), dec)} |"
             )
         lines.append("")
-        ml_p50 = (
-            float((lb.get("hunt_ms") or {}).get("p50") or 0.0)
-            + float((lb.get("features_ms") or {}).get("p50") or 0.0)
-            + float((lb.get("inference_ms") or {}).get("p50") or 0.0)
-        )
-        over_p50 = (lb.get("overhead_over_horizon_ms") or {}).get("p50")
-        lines.append(
-            f"> **Инженерный вывод:** медианный вклад чистого ML-конвейера "
-            f"(Tree Hunt + Features + XGBoost) составляет **{ml_p50:.2f} мс**, "
-            f"тогда как основная доля задержки сверх рубежа "
-            f"({_fmt_num(over_p50, 1, ' мс')}) приходится на шаг тика планировщика "
-            f"и системное завершение процессов (`taskkill`)."
-        )
-        lines.append("")
         if "latency_breakdown" in charts:
             lines.append(f"![Разбивка задержек]({charts['latency_breakdown']})")
             lines.append("")
@@ -355,14 +346,9 @@ def build_markdown_report(
             )
             lines.append("")
 
-    # 5. Границы применимости и разбор аномалий
-    lines.append("## 5. Границы применимости и разбор аномалий")
+    # 5. Разбор аномалий
+    lines.append("## 5. Разбор аномалий")
     lines.append("")
-    lines.append(
-        "- **Документированный предел каскада (`S7_slow_and_low_boundary`):** "
-        "каскад контролирует процессы на рубежах до `30с`; атаки с задержкой "
-        "активной фазы более `30с` выходят за пределы окна раннего обнаружения."
-    )
     anomalies = summary.get("anomalies") or []
     if not anomalies:
         lines.append(

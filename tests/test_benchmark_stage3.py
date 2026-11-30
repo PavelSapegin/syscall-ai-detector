@@ -466,9 +466,11 @@ def test_charts_markdown_summary_and_cli(tmp_path: Path) -> None:
         "## 2. Накладные расходы и влияние на ОС",
         "## 3. Разбивка задержки детекции и реагирования",
         "## 4. Матрица проверки сценариев MITRE ATT&CK",
-        "## 5. Границы применимости и разбор аномалий",
+        "## 5. Разбор аномалий",
     ):
         assert section in md
+    assert "Границы применимости" not in md
+    assert "Инженерный вывод" not in md
 
     # CLI with --no-charts into separate output_dir
     out_cli = tmp_path / "cli_out"
@@ -669,4 +671,12 @@ def test_partial_tree_containment_and_zero_overhead_audit(tmp_path: Path) -> Non
         summary, {}, run_dir / "system_benchmark_report.md"
     )
     md = report_path.read_text(encoding="utf-8")
-    assert "0 оценок — процессы не достигли горизонта 5с" in md
+    assert "данные аудита отсутствуют" in md
+
+    # Also verify available=True with total_evaluations=0
+    summary["system_overhead"]["audit"] = {"available": True, "total_evaluations": 0}
+    report_path2 = build_markdown_report(
+        summary, {}, run_dir / "system_benchmark_report_zero.md"
+    )
+    md2 = report_path2.read_text(encoding="utf-8")
+    assert "всего оценок=0 (ни один процесс не достиг первого горизонта)" in md2
