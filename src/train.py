@@ -536,6 +536,7 @@ def train_and_evaluate(
             y_true_arr,
             (oof_preds >= optimal_thresh).astype(int),
             target_names=["Benign", "Malware"],
+            zero_division=0,
         )
     )
     print("=" * 65 + "\n")

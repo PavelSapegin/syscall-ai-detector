@@ -67,6 +67,26 @@ def test_resource_profiler_writes_expected_columns(tmp_path: Path) -> None:
     assert rows[0]["mon_pid"] == ""
 
 
+def test_resource_profiler_measures_nonzero_process_cpu(tmp_path: Path) -> None:
+    import os
+
+    output = tmp_path / "cpu_metrics.csv"
+    with ResourceProfiler(output, interval_s=0.05, orch_pid=os.getpid()):
+        deadline = time.monotonic() + 0.22
+        acc = 0
+        while time.monotonic() < deadline:
+            acc += sum(range(2000))
+        assert acc > 0
+
+    with output.open(newline="", encoding="utf-8") as file:
+        rows = list(csv.DictReader(file))
+    assert len(rows) >= 3
+    raw_vals = [float(r["orch_cpu_pct_raw"]) for r in rows]
+    norm_vals = [float(r["orch_cpu_pct_norm"]) for r in rows]
+    assert any(v > 0.0 for v in raw_vals)
+    assert any(v > 0.0 for v in norm_vals)
+
+
 def test_controller_adds_monitor_output(tmp_path: Path) -> None:
     controller = OrchestratorController(
         tmp_path / "traces.jsonl",

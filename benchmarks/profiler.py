@@ -63,6 +63,7 @@ class ResourceProfiler:
         self._last_sample = 0.0
         self._last_disk: tuple[int, int] | None = None
         self._last_io: dict[int, tuple[int, int]] = {}
+        self._process_cache: dict[int, psutil.Process] = {}
 
     def _find_monitor(self) -> int | None:
         if self.orch_pid is not None:
@@ -81,17 +82,33 @@ class ResourceProfiler:
                 continue
         return None
 
-    @staticmethod
-    def _process_values(pid: int | None, logical_cpus: int) -> list[Any]:
+    def _get_cached_process(self, pid: int) -> psutil.Process:
+        process = self._process_cache.get(pid)
+        if process is None:
+            process = psutil.Process(pid)
+            # Warm up per-process CPU counters once for subsequent interval=None calls
+            process.cpu_percent(interval=None)
+            self._process_cache[pid] = process
+        return process
+
+    def _process_values(self, pid: int | None, logical_cpus: int) -> list[Any]:
         if pid is None:
             return [None, 0.0, 0.0, 0.0, 0.0, 0.0]
         try:
-            process = psutil.Process(pid)
+            process = self._get_cached_process(pid)
             raw = process.cpu_percent(interval=None)
             memory = process.memory_info().rss / (1024 * 1024)
-            io = process.io_counters()
-            return [pid, raw, raw / logical_cpus, memory, io.read_bytes, io.write_bytes]
+            io_fn = getattr(process, "io_counters", None)
+            if callable(io_fn):
+                io = io_fn()
+                read_bytes = io.read_bytes
+                write_bytes = io.write_bytes
+            else:
+                read_bytes = 0
+                write_bytes = 0
+            return [pid, raw, raw / logical_cpus, memory, read_bytes, write_bytes]
         except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            self._process_cache.pop(pid, None)
             return [None, 0.0, 0.0, 0.0, 0.0, 0.0]
 
     def _sample(self, writer: csv.DictWriter[str]) -> None:
@@ -168,6 +185,17 @@ class ResourceProfiler:
             writer = csv.DictWriter(file, fieldnames=CSV_COLUMNS)
             writer.writeheader()
             psutil.cpu_percent(interval=None)
+            if self.orch_pid is not None:
+                with contextlib.suppress(
+                    psutil.NoSuchProcess, psutil.AccessDenied, OSError
+                ):
+                    self._get_cached_process(self.orch_pid)
+            mon_pid = self._find_monitor()
+            if mon_pid is not None:
+                with contextlib.suppress(
+                    psutil.NoSuchProcess, psutil.AccessDenied, OSError
+                ):
+                    self._get_cached_process(mon_pid)
             while not self._stop.is_set():
                 self._sample(writer)
                 file.flush()

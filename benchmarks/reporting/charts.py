@@ -89,10 +89,15 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
             )
             ax_macro.set_xticks(x)
             ax_macro.set_xticklabels(labels)
-            for bar, med in zip(bars, medians, strict=True):
+            max_top = max(
+                (m + h for m, h in zip(medians, high_err, strict=True)), default=1.0
+            )
+            y_pad = max(0.2, max_top * 0.05)
+            ax_macro.set_ylim(0, max_top + y_pad * 3.0)
+            for bar, med, hi in zip(bars, medians, high_err, strict=True):
                 ax_macro.text(
                     bar.get_x() + bar.get_width() / 2.0,
-                    med,
+                    med + hi + y_pad * 0.4,
                     f"{med:.2f} с",
                     ha="center",
                     va="bottom",
@@ -136,7 +141,7 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
     orch_ram_vals = [float(orch_idle_ram)]
 
     if has_macro_proc:
-        groups.append("MacroWorkload")
+        groups.append("Active")
         mon_cpu_vals.append(
             float((macro_proc.get("monitor_cpu_pct_norm") or {}).get("p50") or 0.0)
         )
@@ -162,6 +167,8 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
         label="Orchestrator (python)",
         color="#4C72B0",
     )
+    max_cpu = max([*mon_cpu_vals, *orch_cpu_vals], default=0.0)
+    ax_cpu.set_ylim(bottom=0, top=max(1.0, max_cpu * 1.25))
     ax_cpu.set_xticks(gx)
     ax_cpu.set_xticklabels(groups)
     ax_cpu.set_ylabel("CPU (% norm, p50)")
@@ -178,6 +185,8 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
         label="Orchestrator (python)",
         color="#4C72B0",
     )
+    max_ram = max([*mon_ram_vals, *orch_ram_vals], default=0.0)
+    ax_ram.set_ylim(bottom=0, top=max(10.0, max_ram * 1.25))
     ax_ram.set_xticks(gx)
     ax_ram.set_xticklabels(groups)
     ax_ram.set_ylabel("RAM RSS (МБ, p50)")
