@@ -72,10 +72,18 @@ def test_resource_profiler_measures_nonzero_process_cpu(tmp_path: Path) -> None:
 
     output = tmp_path / "cpu_metrics.csv"
     with ResourceProfiler(output, interval_s=0.05, orch_pid=os.getpid()):
-        deadline = time.monotonic() + 0.22
+        deadline = time.monotonic() + 2.0
+        min_end = time.monotonic() + 0.30
         acc = 0
         while time.monotonic() < deadline:
-            acc += sum(range(2000))
+            burst_end = time.monotonic() + 0.04
+            while time.monotonic() < burst_end:
+                acc += sum(range(2000))
+            time.sleep(0.01)
+            if time.monotonic() >= min_end and output.exists():
+                with output.open(newline="", encoding="utf-8") as file:
+                    if sum(1 for _ in file) >= 4:
+                        break
         assert acc > 0
 
     with output.open(newline="", encoding="utf-8") as file:
