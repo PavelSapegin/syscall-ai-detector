@@ -117,13 +117,13 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
         ax_macro.set_title("MacroWorkload (нет данных)")
         ax_macro.axis("off")
 
-    # Panel B: CPU (%_norm) & Panel C: RAM (MB) for Monitor vs Orchestrator
+    # Panel B: CPU (%_norm, mean) & Panel C: RAM (MB, p50) for Monitor vs Orchestrator
     mon_idle_cpu = ((over_idle.get("monitor") or {}).get("cpu_pct_norm") or {}).get(
-        "p50"
+        "mean"
     ) or 0.0
     orch_idle_cpu = (
         (over_idle.get("orchestrator") or {}).get("cpu_pct_norm") or {}
-    ).get("p50") or 0.0
+    ).get("mean") or 0.0
     mon_idle_ram = ((over_idle.get("monitor") or {}).get("ram_rss_mb") or {}).get(
         "p50"
     ) or 0.0
@@ -131,8 +131,10 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
         "p50"
     ) or 0.0
 
+    scen_proc = (summary.get("scenarios") or {}).get("active_process_resources") or {}
     macro_proc = macro.get("overhead_process_resources") or {}
-    has_macro_proc = bool(macro_proc.get("available"))
+    active_proc = scen_proc if scen_proc.get("available") else macro_proc
+    has_active_proc = bool(active_proc.get("available"))
 
     groups = ["Idle"]
     mon_cpu_vals = [float(mon_idle_cpu)]
@@ -140,27 +142,29 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
     mon_ram_vals = [float(mon_idle_ram)]
     orch_ram_vals = [float(orch_idle_ram)]
 
-    if has_macro_proc:
+    if has_active_proc:
         groups.append("Active")
         mon_cpu_vals.append(
-            float((macro_proc.get("monitor_cpu_pct_norm") or {}).get("p50") or 0.0)
+            float((active_proc.get("monitor_cpu_pct_norm") or {}).get("mean") or 0.0)
         )
         orch_cpu_vals.append(
-            float((macro_proc.get("orchestrator_cpu_pct_norm") or {}).get("p50") or 0.0)
+            float(
+                (active_proc.get("orchestrator_cpu_pct_norm") or {}).get("mean") or 0.0
+            )
         )
         mon_ram_vals.append(
-            float((macro_proc.get("monitor_ram_rss_mb") or {}).get("p50") or 0.0)
+            float((active_proc.get("monitor_ram_rss_mb") or {}).get("p50") or 0.0)
         )
         orch_ram_vals.append(
-            float((macro_proc.get("orchestrator_ram_rss_mb") or {}).get("p50") or 0.0)
+            float((active_proc.get("orchestrator_ram_rss_mb") or {}).get("p50") or 0.0)
         )
 
     gx = np.arange(len(groups))
     width = 0.34
-    ax_cpu.bar(
+    mon_cpu_bars = ax_cpu.bar(
         gx - width / 2, mon_cpu_vals, width, label="SyscallMonitor.exe", color="#55A868"
     )
-    ax_cpu.bar(
+    orch_cpu_bars = ax_cpu.bar(
         gx + width / 2,
         orch_cpu_vals,
         width,
@@ -168,10 +172,25 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
         color="#4C72B0",
     )
     max_cpu = max([*mon_cpu_vals, *orch_cpu_vals], default=0.0)
-    ax_cpu.set_ylim(bottom=0, top=max(1.0, max_cpu * 1.25))
+    cpu_top = max(1.0, max_cpu * 1.30)
+    ax_cpu.set_ylim(bottom=0, top=cpu_top)
+    for bar, val in zip(
+        [*mon_cpu_bars, *orch_cpu_bars],
+        [*mon_cpu_vals, *orch_cpu_vals],
+        strict=True,
+    ):
+        ax_cpu.text(
+            bar.get_x() + bar.get_width() / 2.0,
+            val + cpu_top * 0.02,
+            f"{val:.2f}%",
+            ha="center",
+            va="bottom",
+            fontsize=8.5,
+            fontweight="bold",
+        )
     ax_cpu.set_xticks(gx)
     ax_cpu.set_xticklabels(groups)
-    ax_cpu.set_ylabel("CPU (% norm, p50)")
+    ax_cpu.set_ylabel("CPU (% norm, mean)")
     ax_cpu.set_title("Потребление CPU детектором")
     ax_cpu.legend(loc="upper left")
 

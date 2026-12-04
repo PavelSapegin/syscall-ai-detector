@@ -390,11 +390,27 @@ def _analyze_scenarios(
             if _to_float(row.get("elapsed_s")) is not None
         ],
     }
+    active_process_resources = {
+        "available": bool(scenarios_rows),
+        "monitor_cpu_pct_norm": compute_stats(
+            _extract_column(scenarios_rows, "mon_cpu_pct_norm")
+        ),
+        "monitor_ram_rss_mb": compute_stats(
+            _extract_column(scenarios_rows, "mon_ram_rss_mb")
+        ),
+        "orchestrator_cpu_pct_norm": compute_stats(
+            _extract_column(scenarios_rows, "orch_cpu_pct_norm")
+        ),
+        "orchestrator_ram_rss_mb": compute_stats(
+            _extract_column(scenarios_rows, "orch_ram_rss_mb")
+        ),
+    }
 
     if not valid_runs:
         return {
             "available": False,
             "ram_stability": ram_stability,
+            "active_process_resources": active_process_resources,
             "traces_stats": traces_stats,
             "latency_breakdown": {"available": False, "n_detections": 0},
             "scenarios": [],
@@ -771,6 +787,7 @@ def _analyze_scenarios(
     return {
         "available": True,
         "ram_stability": ram_stability,
+        "active_process_resources": active_process_resources,
         "traces_stats": traces_stats,
         "latency_breakdown": latency_breakdown,
         "scenarios": scenario_summaries,

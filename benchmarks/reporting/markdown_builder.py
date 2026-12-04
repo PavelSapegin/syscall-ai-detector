@@ -148,17 +148,43 @@ def build_markdown_report(
         lines.append(
             f"- **SyscallMonitor.exe (Idle p50 / p95):** "
             f"CPU={_fmt_num((mon.get('cpu_pct_norm') or {}).get('p50'), 2, '%')} / "
-            f"{_fmt_num((mon.get('cpu_pct_norm') or {}).get('p95'), 2, '%')}, "
+            f"{_fmt_num((mon.get('cpu_pct_norm') or {}).get('p95'), 2, '%')} "
+            f"(mean={_fmt_num((mon.get('cpu_pct_norm') or {}).get('mean'), 2, '%')}), "
             f"RAM={_fmt_num((mon.get('ram_rss_mb') or {}).get('p50'), 1, ' МБ')} / "
             f"{_fmt_num((mon.get('ram_rss_mb') or {}).get('p95'), 1, ' МБ')}"
         )
         lines.append(
             f"- **Orchestrator python (Idle p50 / p95):** "
             f"CPU={_fmt_num((orch.get('cpu_pct_norm') or {}).get('p50'), 2, '%')} / "
-            f"{_fmt_num((orch.get('cpu_pct_norm') or {}).get('p95'), 2, '%')}, "
+            f"{_fmt_num((orch.get('cpu_pct_norm') or {}).get('p95'), 2, '%')} "
+            f"(mean={_fmt_num((orch.get('cpu_pct_norm') or {}).get('mean'), 2, '%')}), "
             f"RAM={_fmt_num((orch.get('ram_rss_mb') or {}).get('p50'), 1, ' МБ')} / "
             f"{_fmt_num((orch.get('ram_rss_mb') or {}).get('p95'), 1, ' МБ')}"
         )
+        active_proc = (summary.get("scenarios") or {}).get(
+            "active_process_resources"
+        ) or {}
+        if active_proc.get("available"):
+            am_cpu = active_proc.get("monitor_cpu_pct_norm") or {}
+            am_ram = active_proc.get("monitor_ram_rss_mb") or {}
+            ao_cpu = active_proc.get("orchestrator_cpu_pct_norm") or {}
+            ao_ram = active_proc.get("orchestrator_ram_rss_mb") or {}
+            lines.append(
+                f"- **SyscallMonitor.exe (Active scenarios p50 / p95):** "
+                f"CPU={_fmt_num(am_cpu.get('p50'), 2, '%')} / "
+                f"{_fmt_num(am_cpu.get('p95'), 2, '%')} "
+                f"(mean={_fmt_num(am_cpu.get('mean'), 2, '%')}), "
+                f"RAM={_fmt_num(am_ram.get('p50'), 1, ' МБ')} / "
+                f"{_fmt_num(am_ram.get('p95'), 1, ' МБ')}"
+            )
+            lines.append(
+                f"- **Orchestrator python (Active scenarios p50 / p95):** "
+                f"CPU={_fmt_num(ao_cpu.get('p50'), 2, '%')} / "
+                f"{_fmt_num(ao_cpu.get('p95'), 2, '%')} "
+                f"(mean={_fmt_num(ao_cpu.get('mean'), 2, '%')}), "
+                f"RAM={_fmt_num(ao_ram.get('p50'), 1, ' МБ')} / "
+                f"{_fmt_num(ao_ram.get('p95'), 1, ' МБ')}"
+            )
         lines.append("")
 
         macro = overhead.get("macro_workload") or {}
