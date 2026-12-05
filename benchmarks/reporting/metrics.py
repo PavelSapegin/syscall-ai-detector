@@ -428,6 +428,8 @@ def _analyze_scenarios(
         "total_eval_ms",
     )
     latency_buckets: dict[str, list[float]] = {k: [] for k in latency_keys}
+    latency_buckets["ml_pipeline_ms"] = []
+    latency_buckets["detector_total_ms"] = []
     latency_buckets["external_ttn_sec"] = []
     latency_buckets["overhead_over_horizon_ms"] = []
     latency_buckets["external_kill_tail_ms"] = []
@@ -519,6 +521,21 @@ def _analyze_scenarios(
                 val = _to_float(timings.get(k))
                 if val is not None:
                     latency_buckets[k].append(max(0.0, val))
+
+            hunt_v = _to_float(timings.get("hunt_ms"))
+            feat_v = _to_float(timings.get("features_ms"))
+            inf_v = _to_float(timings.get("inference_ms"))
+            if hunt_v is not None and feat_v is not None and inf_v is not None:
+                latency_buckets["ml_pipeline_ms"].append(
+                    max(0.0, hunt_v) + max(0.0, feat_v) + max(0.0, inf_v)
+                )
+
+            jitter_v = _to_float(timings.get("scheduling_jitter_ms"))
+            total_eval_v = _to_float(timings.get("total_eval_ms"))
+            if jitter_v is not None and total_eval_v is not None:
+                latency_buckets["detector_total_ms"].append(
+                    max(0.0, jitter_v) + max(0.0, total_eval_v)
+                )
 
             if ext_ttn is not None:
                 latency_buckets["external_ttn_sec"].append(max(0.0, ext_ttn))

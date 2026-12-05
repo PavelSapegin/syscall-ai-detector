@@ -194,10 +194,10 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
     ax_cpu.set_title("Потребление CPU детектором")
     ax_cpu.legend(loc="upper left")
 
-    ax_ram.bar(
+    mon_ram_bars = ax_ram.bar(
         gx - width / 2, mon_ram_vals, width, label="SyscallMonitor.exe", color="#55A868"
     )
-    ax_ram.bar(
+    orch_ram_bars = ax_ram.bar(
         gx + width / 2,
         orch_ram_vals,
         width,
@@ -205,7 +205,22 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
         color="#4C72B0",
     )
     max_ram = max([*mon_ram_vals, *orch_ram_vals], default=0.0)
-    ax_ram.set_ylim(bottom=0, top=max(10.0, max_ram * 1.25))
+    ram_top = max(10.0, max_ram * 1.25)
+    ax_ram.set_ylim(bottom=0, top=ram_top)
+    for bar, val in zip(
+        [*mon_ram_bars, *orch_ram_bars],
+        [*mon_ram_vals, *orch_ram_vals],
+        strict=True,
+    ):
+        ax_ram.text(
+            bar.get_x() + bar.get_width() / 2.0,
+            val + ram_top * 0.02,
+            f"{val:.1f}",
+            ha="center",
+            va="bottom",
+            fontsize=8.5,
+            fontweight="bold",
+        )
     ax_ram.set_xticks(gx)
     ax_ram.set_xticklabels(groups)
     ax_ram.set_ylabel("RAM RSS (МБ, p50)")
@@ -226,69 +241,83 @@ def generate_latency_chart(summary: dict[str, Any], out_path: Path) -> bool:
         return False
 
     _configure_style()
-    fig, ax = plt.subplots(figsize=(10.5, 4.2))
+    fig, ax = plt.subplots(figsize=(10.5, 4.8))
 
     def _stat(key: str, stat: str) -> float:
         val = (lb.get(key) or {}).get(stat)
         return float(val) if val is not None else 0.0
 
-    percentiles = [("p50 (медиана)", "p50"), ("p95", "p95")]
-    y = np.arange(len(percentiles))
-    labels = [p[0] for p in percentiles]
-
-    jitter = np.array([_stat("scheduling_jitter_ms", p[1]) for p in percentiles])
-    ml_pipe = np.array(
-        [
-            _stat("hunt_ms", p[1])
-            + _stat("features_ms", p[1])
-            + _stat("inference_ms", p[1])
-            for p in percentiles
-        ]
+    total_key = (
+        "detector_total_ms"
+        if (lb.get("detector_total_ms") or {}).get("p50") is not None
+        else "total_eval_ms"
     )
-    kill = np.array([_stat("kill_ms", p[1]) for p in percentiles])
-    tail = np.array([_stat("external_kill_tail_ms", p[1]) for p in percentiles])
 
-    segments = [
-        ("Scheduling Jitter", jitter, "#4C72B0"),
-        ("ML-конвейер (Hunt+Features+XGBoost)", ml_pipe, "#55A868"),
-        ("Response (taskkill)", kill, "#DD8452"),
-        ("Внешний хвост до исчезновения PID", tail, "#C44E52"),
+    rows = [
+        ("Scheduling Jitter", "scheduling_jitter_ms"),
+        ("Response (taskkill)", "kill_ms"),
+        ("Feature Extraction", "features_ms"),
+        ("Tree Hunt", "hunt_ms"),
+        ("XGBoost Inference", "inference_ms"),
+        ("Итого (от рубежа до завершения)", total_key),
     ]
 
-    left = np.zeros(len(percentiles))
-    for seg_label, values, color in segments:
-        ax.barh(y, values, left=left, height=0.45, label=seg_label, color=color)
-        for idx, val in enumerate(values):
-            if val >= 25.0:
-                ax.text(
-                    left[idx] + val / 2.0,
-                    y[idx],
-                    f"{val:.1f} мс",
-                    ha="center",
-                    va="center",
-                    color="white",
-                    fontsize=8.5,
-                    fontweight="bold",
-                )
-        left = left + values
+    y = np.arange(len(rows))
+    bar_h = 0.36
+    p50_vals = np.array([_stat(key, "p50") for _, key in rows])
+    p95_vals = np.array([_stat(key, "p95") for _, key in rows])
 
-    for idx, total in enumerate(left):
+    bars_p50 = ax.barh(
+        y - bar_h / 2.0,
+        p50_vals,
+        height=bar_h,
+        label="p50 (медиана)",
+        color="#4C72B0",
+    )
+    bars_p95 = ax.barh(
+        y + bar_h / 2.0,
+        p95_vals,
+        height=bar_h,
+        label="p95",
+        color="#DD8452",
+    )
+
+    max_val = float(max(np.max(p50_vals), np.max(p95_vals), 10.0))
+    x_lim = max_val * 1.22
+    ax.set_xlim(0, x_lim)
+    x_pad = x_lim * 0.012
+
+    for bar, val in zip(bars_p50, p50_vals, strict=True):
+        txt = f"{val:.2f} мс" if val < 10.0 else f"{val:.1f} мс"
         ax.text(
-            total + max(10.0, total * 0.02),
-            y[idx],
-            f"Итого: {total:.1f} мс (ML: {ml_pipe[idx]:.1f} мс)",
+            val + x_pad,
+            bar.get_y() + bar.get_height() / 2.0,
+            txt,
             ha="left",
             va="center",
-            fontsize=9,
-            fontweight="bold",
+            fontsize=8.5,
+            color="#2b3e50",
+        )
+    for bar, val in zip(bars_p95, p95_vals, strict=True):
+        txt = f"{val:.2f} мс" if val < 10.0 else f"{val:.1f} мс"
+        ax.text(
+            val + x_pad,
+            bar.get_y() + bar.get_height() / 2.0,
+            txt,
+            ha="left",
+            va="center",
+            fontsize=8.5,
+            color="#2b3e50",
         )
 
+    ax.axhline(len(rows) - 1.5, color="gray", linestyle="--", linewidth=0.9, alpha=0.7)
     ax.set_yticks(y)
-    ax.set_yticklabels(labels)
-    ax.set_xlim(0, max(100.0, float(np.max(left)) * 1.28))
-    ax.set_xlabel("Задержка сверх рубежа, мс")
-    ax.set_title("Разбивка задержки детекции и реагирования сверх рубежа")
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.18), ncol=2)
+    ax.set_yticklabels([label for label, _ in rows])
+    ax.invert_yaxis()
+    ax.set_xlabel("Задержка, мс")
+    n_det = int(lb.get("n_detections") or 0)
+    ax.set_title(f"Задержка этапов детектора сверх рубежа (p50 и p95, N={n_det})")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=2)
     fig.tight_layout()
     _save_fig(fig, out_path)
     return True
@@ -366,7 +395,7 @@ def generate_ram_stability_chart(summary: dict[str, Any], out_path: Path) -> boo
     ax.set_xlabel("Время от старта фазы сценариев, мин")
     ax.set_ylabel("RAM RSS, МБ")
     ax.set_title("Стабильность потребления памяти (ProcessRegistry & SyscallMonitor)")
-    ax.legend(loc="upper right")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=2)
     fig.tight_layout()
     _save_fig(fig, out_path)
     return True
@@ -420,8 +449,9 @@ def generate_scenarios_chart(summary: dict[str, Any], out_path: Path) -> bool:
             ax_ttn.axvline(h_sec, color="gray", linestyle=style, alpha=0.7, lw=1.2)
             ax_ttn.text(
                 h_sec,
-                len(malware_items) - 0.35,
+                1.01,
                 f"{int(h_sec)}с",
+                transform=ax_ttn.get_xaxis_transform(),
                 ha="center",
                 va="bottom",
                 fontsize=8.5,
@@ -431,7 +461,7 @@ def generate_scenarios_chart(summary: dict[str, Any], out_path: Path) -> bool:
         ax_ttn.set_yticklabels([str(s.get("scenario_id")) for s in malware_items])
         ax_ttn.invert_yaxis()
         ax_ttn.set_xlabel("Время нейтрализации (external_ttn_sec), с")
-        ax_ttn.set_title("Время нейтрализации угроз (S1-S6)")
+        ax_ttn.set_title("Время нейтрализации угроз (S1-S6)", pad=18)
         ax_ttn.legend(loc="lower right")
     else:
         ax_ttn.set_title("Нет malware-сценариев")
@@ -479,10 +509,10 @@ def generate_scenarios_chart(summary: dict[str, Any], out_path: Path) -> bool:
             )
         ax_s4.set_xticks(x)
         ax_s4.set_xticklabels(run_labels)
-        ax_s4.set_ylim(0, 108)
+        ax_s4.set_ylim(0, 118)
         ax_s4.set_ylabel("Доля файлов, %")
         ax_s4.set_title("S4 Ransomware: Damage Containment")
-        ax_s4.legend(loc="lower right")
+        ax_s4.legend(loc="upper center", ncol=2)
     else:
         ax_s4.set_title("S4 Ransomware: нет данных")
         ax_s4.axis("off")
