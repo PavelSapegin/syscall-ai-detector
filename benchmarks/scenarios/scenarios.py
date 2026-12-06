@@ -349,7 +349,9 @@ class S6OrphanTree(BaseScenario):
             "r'cmd.exe /c rem syscall_bench'); winreg.CloseKey(key); "
             "proc.wait()"
         )
-        child = subprocess.Popen([sys.executable, "-c", script])  # noqa: S603
+        child = subprocess.Popen(  # noqa: S603
+            [sys.executable, "-c", script], cwd=sandbox.root
+        )
         sandbox.register_pid(child.pid)
         time.sleep(1.0)
         return {

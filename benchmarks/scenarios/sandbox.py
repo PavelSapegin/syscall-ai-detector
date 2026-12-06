@@ -183,8 +183,13 @@ class SandboxManager:
         for pid in list(self.tracked_pids):
             try:
                 process = psutil.Process(pid)
+                if process.status() == psutil.STATUS_ZOMBIE:
+                    continue
                 pids.add(pid)
-                pids.update(child.pid for child in process.children(recursive=True))
+                for child in process.children(recursive=True):
+                    with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
+                        if child.status() != psutil.STATUS_ZOMBIE:
+                            pids.add(child.pid)
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
         return pids

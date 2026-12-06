@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from benchmarks.run_scenario import build_parser, main
@@ -133,3 +134,128 @@ def test_abort_metrics_and_sandbox_purposes(tmp_path: Path) -> None:
     assert s6.actual_metrics_on_abort(s6_dir)["dropped_files_count"] == 0
     (s6_dir / "orphan_payload.ps1").write_text("x", encoding="utf-8")
     assert s6.actual_metrics_on_abort(s6_dir)["dropped_files_count"] == 1
+
+
+def _make_fake_worker_scenario(wait_sec: float, audit_wait_sec: float) -> Any:
+    from benchmarks.scenarios.base import BaseScenario
+    from benchmarks.scenarios.models import MetricValue, ScenarioMetadata
+
+    class _FakeOrphanScenario(BaseScenario):
+        post_root_exit_wait_sec = wait_sec
+        post_death_audit_wait_sec = audit_wait_sec
+        metadata = ScenarioMetadata(
+            "TEST_orphan",
+            "Test orphan tracking",
+            "malware",
+            [],
+            5.0,
+        )
+
+        def run_actions(self, sandbox: SandboxManager) -> dict[str, MetricValue]:
+            return {}
+
+        def dry_run_metrics(self) -> dict[str, MetricValue]:
+            return {}
+
+    return _FakeOrphanScenario()
+
+
+def _patch_worker_popen(monkeypatch: pytest.MonkeyPatch, worker_py: Path) -> None:
+    import subprocess
+    import sys
+
+    import benchmarks.scenarios.base as base_mod
+
+    real_popen = subprocess.Popen
+
+    def fake_popen(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
+        if "benchmarks.scenarios.worker" in cmd:
+            return real_popen([sys.executable, str(worker_py)], *args, **kwargs)
+        return real_popen(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(base_mod.subprocess, "Popen", fake_popen)
+
+
+def test_execute_orphan_exits_early_and_excludes_audit_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Grace loop breaks immediately when orphan exits; audit wait not in duration."""
+    import time
+
+    sandbox_dir = tmp_path / "sbx_early"
+    result_file = sandbox_dir / ".TEST_orphan.result.json"
+    worker_py = tmp_path / "worker_early.py"
+    worker_py.write_text(
+        f"""
+import json, subprocess, sys, time
+from pathlib import Path
+subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(0.45)"],
+    cwd={str(sandbox_dir)!r},
+)
+time.sleep(0.15)
+Path({str(result_file)!r}).write_text(json.dumps({{"ok": True}}), encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
+    _patch_worker_popen(monkeypatch, worker_py)
+
+    scenario = _make_fake_worker_scenario(wait_sec=5.0, audit_wait_sec=0.3)
+    t0 = time.monotonic()
+    try:
+        result = scenario.execute(sandbox_dir, timeout_sec=10.0)
+    finally:
+        scenario.cleanup(sandbox_dir)
+    wall_elapsed = time.monotonic() - t0
+
+    assert wall_elapsed < 3.0
+    assert len(result.spawned_pids) >= 1
+    assert result.surviving_pids_after_end == []
+    assert 0.35 <= result.duration_sec < 2.0
+    assert wall_elapsed - result.duration_sec >= 0.25
+
+
+def test_execute_detects_and_cleans_surviving_orphan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Surviving orphan past grace_deadline is reported and then killed on cleanup."""
+    import contextlib
+    import time
+
+    import psutil
+
+    sandbox_dir = tmp_path / "sbx_survive"
+    worker_py = tmp_path / "worker_survive.py"
+    worker_py.write_text(
+        f"""
+import subprocess, sys, time
+subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(2.5)"],
+    cwd={str(sandbox_dir)!r},
+)
+time.sleep(0.15)
+""",
+        encoding="utf-8",
+    )
+    _patch_worker_popen(monkeypatch, worker_py)
+
+    scenario = _make_fake_worker_scenario(wait_sec=0.25, audit_wait_sec=0.3)
+    try:
+        result = scenario.execute(sandbox_dir, timeout_sec=10.0)
+        assert len(result.surviving_pids_after_end) >= 1
+        assert set(result.surviving_pids_after_end).issubset(set(result.spawned_pids))
+    finally:
+        scenario.cleanup(sandbox_dir)
+
+    deadline = time.monotonic() + 2.0
+    still_alive: list[int] = []
+    while time.monotonic() < deadline:
+        still_alive = []
+        for pid in result.surviving_pids_after_end:
+            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
+                if psutil.Process(pid).status() != psutil.STATUS_ZOMBIE:
+                    still_alive.append(pid)
+        if not still_alive:
+            break
+        time.sleep(0.05)
+    assert still_alive == []
