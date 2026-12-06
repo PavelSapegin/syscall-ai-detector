@@ -218,7 +218,7 @@ def build_markdown_report(
         traces_stats = overhead.get("traces_stats") or {}
         if traces_stats:
             lines.append(
-                f"- **Поток `traces.jsonl` (overhead):** "
+                f"- **Поток ETW-событий (overhead):** "
                 f"объём={_fmt_num(traces_stats.get('size_mb'), 2, ' МБ')}, "
                 f"скорость="
                 f"{_fmt_num(traces_stats.get('avg_write_mb_min'), 2, ' МБ/мин')}, "

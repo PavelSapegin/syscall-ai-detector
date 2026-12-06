@@ -59,6 +59,10 @@ class OrchestratorConfig:
     # Maximum age of terminated processes to keep in memory (seconds)
     process_ttl_s: float = 300.0
 
+    # Optional tee dump path for pipe events and stream stats JSON output
+    dump_traces_path: Path | None = None
+    stats_out_path: Path | None = None
+
     def __post_init__(self) -> None:
         """Normalize horizons and path dictionaries for single or cascade execution."""
         if self.horizon is not None and not self.horizons:
@@ -197,6 +201,18 @@ def parse_args(args: list[str] | None = None) -> OrchestratorConfig:
         default=300.0,
         help="Maximum age of terminated processes to keep in memory (seconds)",
     )
+    parser.add_argument(
+        "--dump-traces",
+        type=Path,
+        default=None,
+        help="Optional path to tee-dump pipe events into a JSONL file",
+    )
+    parser.add_argument(
+        "--stats-out",
+        type=Path,
+        default=None,
+        help="Optional path to write traces_stats.json stream statistics",
+    )
 
     parsed = parser.parse_args(args)
 
@@ -250,4 +266,6 @@ def parse_args(args: list[str] | None = None) -> OrchestratorConfig:
         mock_trace_path=parsed.mock_trace,
         mock_speedup=parsed.mock_speedup,
         process_ttl_s=parsed.process_ttl,
+        dump_traces_path=parsed.dump_traces,
+        stats_out_path=parsed.stats_out,
     )

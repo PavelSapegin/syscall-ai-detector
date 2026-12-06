@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from src.orchestrator.config import OrchestratorConfig
+from src.orchestrator.ingestion import EventIngestionWorker
 from src.orchestrator.main import Orchestrator
 from src.orchestrator.registry import ProcessStatus
 
@@ -47,7 +48,11 @@ def _create_orchestrator(
         threshold=threshold,
     )
     orch = Orchestrator(config)
-    orch.ingestion_worker.read_from_beginning = True
+    orch.ingestion_worker = EventIngestionWorker(
+        traces_path=config.traces_path,
+        registry=orch.registry,
+        read_from_beginning=True,
+    )
     return orch
 
 
@@ -217,3 +222,56 @@ def test_e2e_cascade_multistage_detection(
     assert records[1]["horizon_s"] == 0.7
     assert records[1]["verdict"] == "MALICIOUS"
     assert records[1]["action"] == "BLOCKED_AND_KILLED"
+
+
+def test_orchestrator_stop_order_and_writes_stats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stop shuts down scheduler -> monitor -> ingestion and writes stats JSON."""
+    import importlib
+    from unittest.mock import MagicMock
+
+    orch_main = importlib.import_module("src.orchestrator.main")
+    dummy_inf = MagicMock()
+    dummy_inf.model = None
+    monkeypatch.setattr(orch_main, "InferenceEngine", MagicMock(return_value=dummy_inf))
+
+    stats_path = tmp_path / "traces_stats.json"
+    config = OrchestratorConfig(
+        horizons=[5.0],
+        horizon=5.0,
+        traces_path=tmp_path / "traces.jsonl",
+        audit_log_path=tmp_path / "audit.jsonl",
+        log_file_path=tmp_path / "orchestrator.log",
+        bypass_admin_check=True,
+        mock_mode=False,
+        stats_out_path=stats_path,
+    )
+    orch = Orchestrator(config)
+
+    stop_order: list[str] = []
+    assert orch.monitor_supervisor is not None
+    monkeypatch.setattr(orch.scheduler, "stop", lambda: stop_order.append("scheduler"))
+    monkeypatch.setattr(
+        orch.monitor_supervisor, "stop", lambda: stop_order.append("monitor")
+    )
+    monkeypatch.setattr(
+        orch.ingestion_worker, "stop", lambda: stop_order.append("ingestion")
+    )
+    orch.ingestion_worker.bytes_processed = 2048
+    orch.ingestion_worker.events_processed = 10
+
+    orch.stop()
+
+    assert stop_order == ["scheduler", "monitor", "ingestion"]
+    assert stats_path.exists()
+    data = json.loads(stats_path.read_text(encoding="utf-8"))
+    assert set(data.keys()) == {
+        "size_bytes",
+        "size_mb",
+        "line_count",
+        "avg_write_mb_min",
+        "avg_eps",
+    }
+    assert data["size_bytes"] == 2048
+    assert data["line_count"] == 10

@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -36,8 +37,11 @@ namespace SyscallMonitor
     class Program
     {
         private static string _outputPath = "traces.jsonl";
+        private static bool _useStdout;
         private static readonly int _monitorProcessId = Environment.ProcessId;
         private static string _outputFileName = Path.GetFileName(_outputPath);
+        private static readonly ConcurrentDictionary<int, bool> _excludedPids = new();
+        private static TraceEventSession? _activeSession;
 
         private static readonly ConcurrentDictionary<ulong, string> _keyNameCache = new();
         private static readonly object _fileLock = new();
@@ -92,41 +96,54 @@ namespace SyscallMonitor
 
         static void Main(string[] args)
         {
-            Console.OutputEncoding = System.Text.Encoding.UTF8;
+            Console.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
             if (!TraceEventSession.IsElevated() ?? false)
             {
-                Console.WriteLine("Нужны права администратора. Перезапустите программу от имени Администратора.");
+                Console.Error.WriteLine("Нужны права администратора. Перезапустите программу от имени Администратора.");
                 return;
             }
 
             ParseArguments(args);
 
             string sessionName = ResolveSessionName(_customSessionName, _forceKernelLogger);
-            Console.WriteLine($"Инициализация сессии ETW: '{sessionName}' (ОС: {Environment.OSVersion}).");
+            Console.Error.WriteLine($"Инициализация сессии ETW: '{sessionName}' (ОС: {Environment.OSVersion}).");
 
             try
             {
                 var existingSession = TraceEventSession.GetActiveSession(sessionName);
                 if (existingSession != null)
                 {
-                    Console.WriteLine($"Сессия '{sessionName}' уже активна. Выполняется сброс...");
+                    Console.Error.WriteLine($"Сессия '{sessionName}' уже активна. Выполняется сброс...");
                     existingSession.Stop();
                     existingSession.Dispose();
                 }
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"Предупреждение при проверке активной сессии: {ex.Message}");
+                Console.Error.WriteLine($"Предупреждение при проверке активной сессии: {ex.Message}");
             }
 
-            var outputDir = Path.GetDirectoryName(_outputPath);
-            if (!string.IsNullOrEmpty(outputDir))
-                Directory.CreateDirectory(outputDir);
-            _writer = new StreamWriter(_outputPath, append: true) { AutoFlush = true };
+            if (_useStdout)
+            {
+                _writer = new StreamWriter(
+                    Console.OpenStandardOutput(),
+                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false))
+                {
+                    AutoFlush = true
+                };
+            }
+            else
+            {
+                var outputDir = Path.GetDirectoryName(_outputPath);
+                if (!string.IsNullOrEmpty(outputDir))
+                    Directory.CreateDirectory(outputDir);
+                _writer = new StreamWriter(_outputPath, append: true) { AutoFlush = true };
+            }
 
             using var session = new TraceEventSession(sessionName);
             session.StopOnDispose = true;
+            _activeSession = session;
 
             Console.CancelKeyPress += (s, e) =>
             {
@@ -141,7 +158,9 @@ namespace SyscallMonitor
                 KernelTraceEventParser.Keywords.FileIOInit |
                 KernelTraceEventParser.Keywords.NetworkTCPIP);
 
-            Console.WriteLine($"Мониторинг запущен. Запись в {_outputPath}. Нажмите Ctrl + C для остановки.");
+            Console.Error.WriteLine(_useStdout
+                ? "Мониторинг запущен. Вывод событий в stdout. Нажмите Ctrl + C для остановки."
+                : $"Мониторинг запущен. Запись в {_outputPath}. Нажмите Ctrl + C для остановки.");
 
             // Process
             session.Source.Kernel.ProcessStart += data =>
@@ -292,15 +311,22 @@ namespace SyscallMonitor
             session.Source.Kernel.TcpIpAcceptIPV6 += data =>
                 WriteTcpRecord("TcpIpAccept", data.daddr, data.sport, data.dport, data.size, data.connid, data);
 
-            session.Source.Process();
-            lock (_fileLock)
+            try
             {
-                _writer?.Flush();
-                _writer?.Dispose();
-                _writer = null;
+                session.Source.Process();
+            }
+            finally
+            {
+                _activeSession = null;
+                lock (_fileLock)
+                {
+                    _writer?.Flush();
+                    _writer?.Dispose();
+                    _writer = null;
+                }
             }
 
-            Console.WriteLine("Работа программы корректно завершена.");
+            Console.Error.WriteLine("Работа программы корректно завершена.");
         }
 
         private static void WriteTcpRecord(
@@ -346,16 +372,29 @@ namespace SyscallMonitor
                         _writer.WriteLine(json);
                     }
                     catch (ObjectDisposedException) { }
+                    catch (IOException)
+                    {
+                        if (_useStdout)
+                        {
+                            try
+                            {
+                                _activeSession?.Stop();
+                            }
+                            catch
+                            {
+                            }
+                        }
+                    }
                 }
             }
         }
 
         private static bool IsSelfGeneratedRecord(TraceEventRecord record)
         {
-            if (record.ProcessID == _monitorProcessId)
+            if (record.ProcessID == _monitorProcessId || _excludedPids.ContainsKey(record.ProcessID))
                 return true;
 
-            if (!string.IsNullOrWhiteSpace(record.FileName))
+            if (!_useStdout && !string.IsNullOrWhiteSpace(_outputFileName) && !string.IsNullOrWhiteSpace(record.FileName))
             {
                 string fileName = Path.GetFileName(record.FileName);
                 if (string.Equals(fileName, _outputFileName, StringComparison.OrdinalIgnoreCase))
@@ -382,10 +421,18 @@ namespace SyscallMonitor
             for (int i = 0; i < args.Length; i++)
             {
                 var argument = args[i];
-                if (argument.StartsWith("--output=", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(argument, "--stdout", StringComparison.OrdinalIgnoreCase))
+                {
+                    _useStdout = true;
+                }
+                else if (argument.StartsWith("--output=", StringComparison.OrdinalIgnoreCase))
                 {
                     var path = argument.Substring("--output=".Length).Trim().Trim('"', '\'');
-                    if (path.Length > 0)
+                    if (path == "-")
+                    {
+                        _useStdout = true;
+                    }
+                    else if (path.Length > 0)
                     {
                         _outputPath = path;
                         _outputFileName = Path.GetFileName(_outputPath);
@@ -395,11 +442,28 @@ namespace SyscallMonitor
                          i + 1 < args.Length)
                 {
                     var path = args[++i].Trim().Trim('"', '\'');
-                    if (path.Length > 0)
+                    if (path == "-")
+                    {
+                        _useStdout = true;
+                    }
+                    else if (path.Length > 0)
                     {
                         _outputPath = path;
                         _outputFileName = Path.GetFileName(_outputPath);
                     }
+                }
+                else if (argument.StartsWith("--exclude-pid=", StringComparison.OrdinalIgnoreCase) &&
+                         int.TryParse(argument.Substring("--exclude-pid=".Length), out var exPidEq) &&
+                         exPidEq > 0)
+                {
+                    _excludedPids.TryAdd(exPidEq, true);
+                }
+                else if (string.Equals(argument, "--exclude-pid", StringComparison.OrdinalIgnoreCase) &&
+                         i + 1 < args.Length &&
+                         int.TryParse(args[++i], out var exPidArg) &&
+                         exPidArg > 0)
+                {
+                    _excludedPids.TryAdd(exPidArg, true);
                 }
                 else if (argument.StartsWith("--pid=", StringComparison.OrdinalIgnoreCase) &&
                     int.TryParse(argument.Substring("--pid=".Length), out var pid) &&
@@ -449,7 +513,7 @@ namespace SyscallMonitor
 
             if (_filterEnabled)
             {
-                Console.WriteLine(
+                Console.Error.WriteLine(
                     $"Фильтр процессов включён. Отслеживаемых PID: {_trackedPids.Count}.");
             }
         }

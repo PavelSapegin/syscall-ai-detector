@@ -54,3 +54,52 @@ def test_watchdog_auto_restart() -> None:
     assert supervisor.process.pid != initial_proc.pid
 
     supervisor.stop()
+
+
+def test_supervisor_pipe_flags_and_exclude_pid() -> None:
+    """Pipe mode adds --stdout and --exclude-pid while stripping --output."""
+    cmd = f'"{sys.executable}" -u helper.py --output=old.jsonl --output old2.jsonl'
+    supervisor = MonitorSupervisor(
+        command=cmd,
+        use_stdout_pipe=True,
+        exclude_pids={1234, 5678},
+    )
+    resolved = supervisor._resolve_default_command()
+    assert "--stdout" in resolved
+    assert "--exclude-pid=1234" in resolved
+    assert "--exclude-pid=5678" in resolved
+    assert "--output" not in resolved
+    assert "old2.jsonl" not in resolved
+    assert not any(a.startswith("--output=") for a in resolved)
+
+
+def test_supervisor_drains_stderr_and_reconnects_generations() -> None:
+    """Stderr drain prevents deadlock and wait_for_stdout advances generations."""
+    script = (
+        "import json, sys, time; "
+        "sys.stderr.write(('WARN line\\n') * 300); sys.stderr.flush(); "
+        "sys.stdout.write(json.dumps(dict(ok=1)) + chr(10)); sys.stdout.flush(); "
+        "time.sleep(0.3)"
+    )
+    cmd = f'"{sys.executable}" -c "{script}"'
+    supervisor = MonitorSupervisor(
+        command=cmd,
+        restart_cooldown_s=0.1,
+        use_stdout_pipe=False,
+    )
+    try:
+        assert supervisor.start() is True
+        gen1, stream1 = supervisor.wait_for_stdout(0, timeout_s=2.0)
+        assert gen1 == 1
+        assert stream1 is not None
+        line1 = stream1.readline()
+        assert b'"ok": 1' in line1
+
+        # Wait for subprocess to exit and watchdog to spawn generation 2
+        gen2, stream2 = supervisor.wait_for_stdout(gen1, timeout_s=3.5)
+        assert gen2 >= 2
+        assert stream2 is not None
+        line2 = stream2.readline()
+        assert b'"ok": 1' in line2
+    finally:
+        supervisor.stop(timeout_s=2.0)

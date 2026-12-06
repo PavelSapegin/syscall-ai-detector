@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
+import os
 import signal
 import sys
 import time
@@ -98,17 +101,23 @@ class Orchestrator:
                 sample_trace_path=self.config.mock_trace_path,
                 speedup=self.config.mock_speedup,
             )
+            self.ingestion_worker = EventIngestionWorker(
+                traces_path=self.config.traces_path,
+                registry=self.registry,
+                read_from_beginning=True,
+            )
         else:
             self.monitor_supervisor = MonitorSupervisor(
                 command=self.config.monitor_cmd,
+                use_stdout_pipe=True,
+                exclude_pids={os.getpid()},
             )
-
-        # 5. Ingestion worker
-        self.ingestion_worker = EventIngestionWorker(
-            traces_path=self.config.traces_path,
-            registry=self.registry,
-            read_from_beginning=self.config.mock_mode,
-        )
+            self.ingestion_worker = EventIngestionWorker(
+                traces_path=None,
+                registry=self.registry,
+                stream_provider=self.monitor_supervisor,
+                dump_traces_path=self.config.dump_traces_path,
+            )
 
         # 6. Horizon scheduler
         self.scheduler = HorizonScheduler(
@@ -140,21 +149,36 @@ class Orchestrator:
         )
         logger.info("==================================================")
 
-        # Start ingestion
-        self.ingestion_worker.start()
-
-        # Start monitor
+        # Start monitor and ingestion
         if self.mock_monitor:
+            self.ingestion_worker.start()
             self.mock_monitor.start()
         elif self.monitor_supervisor:
             success = self.monitor_supervisor.start()
             if not success:
                 logger.error("Failed to start monitor supervisor!")
+            self.ingestion_worker.start()
+        else:
+            self.ingestion_worker.start()
 
         # Start scheduler
         self.scheduler.start()
 
         logger.info("All orchestrator subsystems active.")
+
+    def _write_stats(self) -> None:
+        """Atomically persist traces throughput stats when --stats-out is set."""
+        target = self.config.stats_out_path
+        if target is None:
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        stats = self.ingestion_worker.get_traces_stats()
+        tmp_path = target.with_name(f"{target.name}.tmp.{os.getpid()}")
+        tmp_path.write_text(
+            json.dumps(stats, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, target)
 
     def stop(self) -> None:
         """Gracefully stop all subsystems."""
@@ -164,22 +188,26 @@ class Orchestrator:
 
         logger.info("Initiating graceful orchestrator shutdown...")
 
-        # Stop scheduler first to avoid new decisions during teardown
+        # 1. Stop scheduler first to avoid new decisions during teardown
         self.scheduler.stop()
 
-        # Stop ingestion
-        self.ingestion_worker.stop()
-
-        # Stop monitor
+        # 2. Stop monitor (closes stdout pipe and emits EOF to ingestion)
         if self.mock_monitor:
             self.mock_monitor.stop()
         elif self.monitor_supervisor:
             self.monitor_supervisor.stop()
 
+        # 3. Stop ingestion (drains trailing lines and closes tee dump)
+        self.ingestion_worker.stop()
+
+        # 4. Persist final stream throughput stats
+        with contextlib.suppress(Exception):
+            self._write_stats()
+
         logger.info("Orchestrator successfully terminated.")
 
     def run_forever(self) -> None:
-        """Run until SIGINT or SIGTERM."""
+        """Run until SIGINT, SIGTERM, or SIGBREAK."""
 
         def _handle_signal(sig, frame):
             logger.info("Termination signal received (signal %s).", sig)
@@ -188,11 +216,22 @@ class Orchestrator:
 
         signal.signal(signal.SIGINT, _handle_signal)
         signal.signal(signal.SIGTERM, _handle_signal)
+        sigbreak = getattr(signal, "SIGBREAK", None)
+        if sigbreak is not None:
+            signal.signal(sigbreak, _handle_signal)
 
         self.start()
+        last_stats_write = time.monotonic()
         try:
             while not self._shutdown_requested:
                 time.sleep(0.5)
+                if (
+                    self.config.stats_out_path is not None
+                    and time.monotonic() - last_stats_write >= 5.0
+                ):
+                    last_stats_write = time.monotonic()
+                    with contextlib.suppress(Exception):
+                        self._write_stats()
         except (KeyboardInterrupt, SystemExit):
             self.stop()
 

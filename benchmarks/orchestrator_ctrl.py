@@ -28,6 +28,8 @@ class OrchestratorController:
         mock_mode: bool = False,
         mock_trace: Path | None = None,
         cwd: Path | None = None,
+        dump_traces_path: Path | None = None,
+        stats_out_path: Path | None = None,
     ) -> None:
         self.traces_path = traces_path.resolve()
         self.audit_log_path = audit_log_path.resolve()
@@ -37,6 +39,8 @@ class OrchestratorController:
         self.mock_mode = mock_mode
         self.mock_trace = mock_trace
         self.cwd = cwd or Path.cwd()
+        self.dump_traces_path = dump_traces_path.resolve() if dump_traces_path else None
+        self.stats_out_path = stats_out_path.resolve() if stats_out_path else None
         self.process: subprocess.Popen[bytes] | None = None
 
     def monitor_command(self) -> str | None:
@@ -60,8 +64,6 @@ class OrchestratorController:
         if command is None:
             return None
         args = shlex.split(command, posix=(os.name != "nt"))
-        if not any(item == "--output" or item.startswith("--output=") for item in args):
-            args.append(f"--output={self.traces_path}")
         return shlex.join(args)
 
     def command(self) -> list[str]:
@@ -71,24 +73,35 @@ class OrchestratorController:
             "src.run_orchestrator",
             "--horizons",
             *[str(h) for h in self.horizons],
-            "--traces-path",
-            str(self.traces_path),
             "--audit-log",
             str(self.audit_log_path),
             "--log-file",
             str(self.log_file_path),
             "--bypass-admin-check",
         ]
+        if self.stats_out_path is not None:
+            command.extend(["--stats-out", str(self.stats_out_path)])
         if self.mock_mode:
-            command.append("--mock-mode")
+            command.extend(["--mock-mode", "--traces-path", str(self.traces_path)])
             if self.mock_trace:
                 command.extend(["--mock-trace", str(self.mock_trace)])
-        elif self.monitor_command():
-            command.extend(["--monitor-cmd", self.monitor_command() or ""])
+        else:
+            if self.dump_traces_path is not None:
+                command.extend(["--dump-traces", str(self.dump_traces_path)])
+            mon_cmd = self.monitor_command()
+            if mon_cmd:
+                command.extend(["--monitor-cmd", mon_cmd])
         return command
 
     def start(self, ready_timeout_s: float = 10.0) -> int:
-        for path in (self.traces_path, self.audit_log_path, self.log_file_path):
+        to_clean: list[Path] = [self.audit_log_path, self.log_file_path]
+        if self.mock_mode:
+            to_clean.append(self.traces_path)
+        if self.stats_out_path is not None:
+            to_clean.append(self.stats_out_path)
+        if self.dump_traces_path is not None:
+            to_clean.append(self.dump_traces_path)
+        for path in to_clean:
             path.unlink(missing_ok=True)
             path.parent.mkdir(parents=True, exist_ok=True)
         kwargs: dict[str, Any] = {

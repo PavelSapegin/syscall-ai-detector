@@ -182,7 +182,36 @@ def _controller(
         log_file_path=phase / "orchestrator.log",
         monitor_cmd=args.monitor_cmd,
         mock_mode=args.mock_mode,
+        dump_traces_path=(phase / "traces.jsonl" if args.keep_traces else None),
+        stats_out_path=phase / "traces_stats.json",
     )
+
+
+def _finalize_traces_artifacts(
+    phase: Path,
+    controller: OrchestratorController,
+    args: argparse.Namespace,
+    started: float,
+) -> None:
+    stats_path = phase / "traces_stats.json"
+    if not stats_path.exists():
+        dump_path = getattr(controller, "dump_traces_path", None)
+        fallback = (
+            controller.traces_path
+            if args.mock_mode
+            else (dump_path or controller.traces_path)
+        )
+        _write_json(
+            stats_path,
+            controller.collect_traces_stats(fallback, time.monotonic() - started),
+        )
+    if not args.keep_traces and controller.traces_path.exists():
+        for _ in range(5):
+            try:
+                controller.traces_path.unlink(missing_ok=True)
+                break
+            except PermissionError:
+                time.sleep(0.2)
 
 
 def _phase_overhead(root: Path, args: argparse.Namespace, sandbox: Path) -> None:
@@ -193,7 +222,11 @@ def _phase_overhead(root: Path, args: argparse.Namespace, sandbox: Path) -> None
         with ResourceProfiler(
             phase / "idle_metrics.csv",
             orch_pid=controller.process.pid if controller.process else None,
-            traces_path=controller.traces_path,
+            traces_path=(
+                getattr(controller, "dump_traces_path", None)
+                if args.keep_traces
+                else None
+            ),
         ):
             time.sleep(args.idle_sec)
         _run_workloads(
@@ -203,19 +236,7 @@ def _phase_overhead(root: Path, args: argparse.Namespace, sandbox: Path) -> None
             args.warmup_runs,
             args.smoke,
         )
-    _write_json(
-        phase / "traces_stats.json",
-        controller.collect_traces_stats(
-            controller.traces_path, time.monotonic() - started
-        ),
-    )
-    if not args.keep_traces:
-        for _ in range(5):
-            try:
-                controller.traces_path.unlink(missing_ok=True)
-                break
-            except PermissionError:
-                time.sleep(0.2)
+    _finalize_traces_artifacts(phase, controller, args, started)
 
 
 def _execute_scenario_run(
@@ -279,7 +300,11 @@ def _phase_scenarios(
         ResourceProfiler(
             phase / "attacks_metrics.csv",
             orch_pid=controller.process.pid if controller.process else None,
-            traces_path=controller.traces_path,
+            traces_path=(
+                getattr(controller, "dump_traces_path", None)
+                if args.keep_traces
+                else None
+            ),
         ),
     ):
         if args.warmup_runs > 0:
@@ -311,19 +336,7 @@ def _phase_scenarios(
                 )
                 time.sleep(args.cooldown)
     _write_json(phase / "runs_raw.json", raw)
-    _write_json(
-        phase / "traces_stats.json",
-        controller.collect_traces_stats(
-            controller.traces_path, time.monotonic() - started
-        ),
-    )
-    if not args.keep_traces:
-        for _ in range(5):
-            try:
-                controller.traces_path.unlink(missing_ok=True)
-                break
-            except PermissionError:
-                time.sleep(0.2)
+    _finalize_traces_artifacts(phase, controller, args, started)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -104,7 +104,7 @@ def test_controller_adds_monitor_output(tmp_path: Path) -> None:
     )
     command = controller.monitor_command()
     assert command is not None
-    assert "--output=" in command
+    assert "--output=" not in command
 
 
 def test_audit_matching_uses_descendant_pid() -> None:
@@ -151,7 +151,37 @@ def test_controller_preserves_windows_backslashes(
     assert command is not None
     parsed = shlex.split(command)
     assert parsed[0] == win_exe
-    assert parsed[1].startswith("--output=")
+    assert not any(arg.startswith("--output") for arg in parsed)
+
+
+def test_controller_command_pipe_and_dump_flags(tmp_path: Path) -> None:
+    stats_out = tmp_path / "traces_stats.json"
+    dump_path = tmp_path / "dump.jsonl"
+
+    ctrl_no_dump = OrchestratorController(
+        tmp_path / "traces.jsonl",
+        tmp_path / "audit.jsonl",
+        tmp_path / "orch.log",
+        monitor_cmd="echo monitor",
+        stats_out_path=stats_out,
+    )
+    cmd_no_dump = ctrl_no_dump.command()
+    assert "--stats-out" in cmd_no_dump
+    assert str(stats_out.resolve()) in cmd_no_dump
+    assert "--dump-traces" not in cmd_no_dump
+    assert "--traces-path" not in cmd_no_dump
+
+    ctrl_with_dump = OrchestratorController(
+        tmp_path / "traces.jsonl",
+        tmp_path / "audit.jsonl",
+        tmp_path / "orch.log",
+        monitor_cmd="echo monitor",
+        dump_traces_path=dump_path,
+        stats_out_path=stats_out,
+    )
+    cmd_with_dump = ctrl_with_dump.command()
+    assert "--dump-traces" in cmd_with_dump
+    assert str(dump_path.resolve()) in cmd_with_dump
 
 
 def test_phase_scenarios_runs_single_global_warmup(

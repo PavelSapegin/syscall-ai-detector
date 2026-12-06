@@ -200,3 +200,178 @@ def test_ingestion_batches_stat_and_sets_caught_up(
     assert worker.events_processed == 500
     assert worker.is_caught_up is True
     assert stat_calls < 50
+
+
+def test_ingestion_pipe_mode_bom_stats_and_no_dump(tmp_path: Path) -> None:
+    """Pipe mode handles UTF-8 BOM, computes traces stats, and avoids disk file."""
+    import io
+    import threading
+
+    lines = [
+        b"\xef\xbb\xbf"
+        + json.dumps(
+            {
+                "Timestamp": "2026-10-22 10:00:00.000",
+                "EventType": "ProcessStart",
+                "ProcessID": 6100,
+                "ParentProcessID": 1,
+                "ImageFileName": "pipe_app.exe",
+            }
+        ).encode("utf-8")
+        + b"\n",
+        json.dumps(
+            {
+                "Timestamp": "2026-10-22 10:00:01.000",
+                "EventType": "FileIOCreate",
+                "ProcessID": 6100,
+                "FileName": "C:\\a.txt",
+            }
+        ).encode("utf-8")
+        + b"\n",
+        json.dumps(
+            {
+                "Timestamp": "2026-10-22 10:00:02.000",
+                "EventType": "FileIOWrite",
+                "ProcessID": 6100,
+                "FileName": "C:\\a.txt",
+            }
+        ).encode("utf-8")
+        + b"\n",
+    ]
+
+    class _Provider:
+        def __init__(self) -> None:
+            self.served = False
+            self.done = threading.Event()
+
+        def wait_for_stdout(
+            self, last_gen: int, timeout_s: float = 0.25
+        ) -> tuple[int, io.BytesIO | None]:
+            if not self.served and last_gen == 0:
+                self.served = True
+                return 1, io.BytesIO(b"".join(lines))
+            self.done.set()
+            time.sleep(min(timeout_s, 0.02))
+            return last_gen, None
+
+    provider = _Provider()
+    registry = ProcessRegistry()
+    worker = EventIngestionWorker(
+        traces_path=None,
+        registry=registry,
+        stream_provider=provider,
+        dump_traces_path=None,
+    )
+    worker.start()
+    assert provider.done.wait(timeout=2.0)
+    time.sleep(0.05)
+    worker.stop()
+
+    proc = registry.get(6100)
+    assert proc is not None
+    assert proc.image_file_name == "pipe_app.exe"
+    assert len(proc.events) == 3
+
+    stats = worker.get_traces_stats()
+    assert stats["size_bytes"] == sum(len(x) for x in lines)
+    assert stats["line_count"] == 3
+    assert stats["avg_eps"] > 0
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_ingestion_pipe_mode_tee_dump_and_reconnect(tmp_path: Path) -> None:
+    """Pipe mode writes tee dump and reconnects cleanly across generations."""
+    import io
+
+    dump_path = tmp_path / "tee_traces.jsonl"
+    gen1_data = (
+        json.dumps(
+            {
+                "Timestamp": "2026-10-22 10:00:00.000",
+                "EventType": "ProcessStart",
+                "ProcessID": 6200,
+                "ParentProcessID": 1,
+                "ImageFileName": "gen1.exe",
+            }
+        ).encode("utf-8")
+        + b"\n"
+    )
+    gen2_data = (
+        json.dumps(
+            {
+                "Timestamp": "2026-10-22 10:00:01.000",
+                "EventType": "ProcessStart",
+                "ProcessID": 6201,
+                "ParentProcessID": 1,
+                "ImageFileName": "gen2.exe",
+            }
+        ).encode("utf-8")
+        + b"\n"
+    )
+
+    class _RestartProvider:
+        def __init__(self) -> None:
+            self.step = 0
+
+        def wait_for_stdout(
+            self, last_gen: int, timeout_s: float = 0.25
+        ) -> tuple[int, io.BytesIO | None]:
+            if last_gen == 0:
+                self.step = 1
+                return 1, io.BytesIO(gen1_data)
+            if last_gen == 1:
+                self.step = 2
+                return 2, io.BytesIO(gen2_data)
+            time.sleep(min(timeout_s, 0.02))
+            return last_gen, None
+
+    provider = _RestartProvider()
+    registry = ProcessRegistry()
+    worker = EventIngestionWorker(
+        traces_path=None,
+        registry=registry,
+        stream_provider=provider,
+        dump_traces_path=dump_path,
+    )
+    worker.start()
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and worker.events_processed < 2:
+        time.sleep(0.02)
+
+    worker.stop()
+    assert worker.events_processed == 2
+    assert registry.get(6200) is not None
+    assert registry.get(6201) is not None
+    assert dump_path.exists()
+    dumped_lines = dump_path.read_text(encoding="utf-8").splitlines()
+    assert len(dumped_lines) == 2
+
+
+def test_ingestion_pipe_mode_is_caught_up() -> None:
+    """Pipe mode is_caught_up reflects stream lag vs quiet/real-time state."""
+    from datetime import datetime, timedelta
+
+    registry = ProcessRegistry()
+    worker = EventIngestionWorker(
+        traces_path=None,
+        registry=registry,
+        stream_provider=object(),
+    )
+    # No lines yet -> caught up
+    assert worker.is_caught_up is True
+
+    # Recent line + lagged event timestamp -> lagging (False)
+    old_ts = datetime.now() - timedelta(seconds=5.0)
+    registry.register_process_start(6300, 1, "lag.exe", old_ts)
+    worker._last_line_monotonic = time.monotonic()
+    assert worker.is_caught_up is False
+
+    # Idle pipe (>= 0.25s without lines) -> caught up (True)
+    worker._last_line_monotonic = time.monotonic() - 0.5
+    assert worker.is_caught_up is True
+
+    # Recent line + near-real-time event timestamp (< 1s behind) -> caught up (True)
+    worker._last_line_monotonic = time.monotonic()
+    registry.register_process_start(6301, 1, "live.exe", datetime.now())
+    assert worker.is_caught_up is True
