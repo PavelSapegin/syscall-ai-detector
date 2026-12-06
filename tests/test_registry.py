@@ -371,3 +371,261 @@ def test_mark_evaluated_clears_events_at_max_horizon(
     registry.mark_evaluated(8001, 30.0, is_malicious=False)
     assert len(proc.events) == 0
     assert proc.status == ProcessStatus.EVALUATED_BENIGN
+
+
+def test_stop_without_active_ancestor_releases_events(
+    registry: ProcessRegistry, now: datetime
+) -> None:
+    """Case B1: stopped process with unstarted parent releases events immediately."""
+    # Unstarted background parent 100
+    registry.add_event(
+        100,
+        {
+            "Timestamp": now.strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "FileIOCreate",
+            "ProcessID": 100,
+        },
+    )
+    proc = registry.register_process_start(101, 100, "short.exe", now)
+    registry.add_event(
+        101,
+        {
+            "Timestamp": now.strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "FileIOWrite",
+            "ProcessID": 101,
+        },
+    )
+    assert len(proc.events) == 1
+
+    stop_ts = now + timedelta(seconds=1)
+    registry.register_process_stop(101, stop_ts, exit_code=0)
+    # EventIngestionWorker._ingest_line calls add_event after register_process_stop
+    registry.add_event(
+        101,
+        {
+            "Timestamp": stop_ts.strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "ProcessStop",
+            "ProcessID": 101,
+        },
+    )
+
+    assert len(proc.events) == 0
+    assert proc.events_closed is True
+    assert registry.get(101) is proc
+
+
+def test_long_lived_process_closes_events_at_max_horizon(now: datetime) -> None:
+    """After max_horizon_s, events are cleared and future add_event calls ignored."""
+    reg_default = ProcessRegistry()
+    proc = reg_default.register_process_start(8101, 1, "svc.exe", now)
+    reg_default.add_event(
+        8101,
+        {
+            "Timestamp": now.strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "FileIOCreate",
+            "ProcessID": 8101,
+        },
+    )
+    reg_default.mark_evaluated(8101, 30.0, is_malicious=False)
+    assert len(proc.events) == 0
+    assert proc.events_closed is True
+
+    reg_default.add_event(
+        8101,
+        {
+            "Timestamp": (now + timedelta(seconds=35)).strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "FileIOWrite",
+            "ProcessID": 8101,
+        },
+    )
+    assert len(proc.events) == 0
+
+    # Custom max_horizon_s=10.0
+    reg_custom = ProcessRegistry(max_horizon_s=10.0)
+    proc_c = reg_custom.register_process_start(8102, 1, "custom.exe", now)
+    reg_custom.add_event(
+        8102,
+        {
+            "Timestamp": now.strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "FileIOCreate",
+            "ProcessID": 8102,
+        },
+    )
+    reg_custom.mark_evaluated(8102, 10.0, is_malicious=False)
+    assert len(proc_c.events) == 0
+    assert proc_c.events_closed is True
+    reg_custom.add_event(
+        8102,
+        {
+            "Timestamp": (now + timedelta(seconds=15)).strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "FileIOWrite",
+            "ProcessID": 8102,
+        },
+    )
+    assert len(proc_c.events) == 0
+
+
+def test_dead_child_preserved_while_parent_pending(
+    registry: ProcessRegistry, now: datetime
+) -> None:
+    """Dead child keeps events while parent is alive and pending, then both clear."""
+    parent = registry.register_process_start(9000, 1, "parent.exe", now)
+    child = registry.register_process_start(9001, 9000, "child.exe", now)
+    registry.add_event(
+        9001,
+        {
+            "Timestamp": (now + timedelta(seconds=1)).strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "FileIOCreate",
+            "ProcessID": 9001,
+        },
+    )
+    stop_ts = now + timedelta(seconds=2)
+    registry.register_process_stop(9001, stop_ts, exit_code=0)
+    registry.add_event(
+        9001,
+        {
+            "Timestamp": stop_ts.strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "ProcessStop",
+            "ProcessID": 9001,
+        },
+    )
+
+    assert child.events_closed is False
+    assert len(child.events) == 2
+    pids, hunted = registry.hunt_process_tree(9000)
+    assert pids == {9000, 9001}
+    assert len(hunted) == 2
+
+    # Once parent finishes max horizon, both parent and child buffers are released
+    registry.mark_evaluated(9000, 30.0, is_malicious=False)
+    assert parent.events_closed is True
+    assert len(parent.events) == 0
+    assert child.events_closed is True
+    assert len(child.events) == 0
+
+
+def test_orphaned_subtree_preserves_living_child_and_its_dead_grandchild(
+    registry: ProcessRegistry, now: datetime
+) -> None:
+    """Case S6: stopped root clears events, living child & dead grandchild wait."""
+    root = registry.register_process_start(9100, 1, "launcher.exe", now)
+    child = registry.register_process_start(9101, 9100, "payload.exe", now)
+    grandchild = registry.register_process_start(9102, 9101, "net.exe", now)
+
+    for pid in (9100, 9101, 9102):
+        registry.add_event(
+            pid,
+            {
+                "Timestamp": (now + timedelta(seconds=1)).strftime(
+                    "%Y-%m-%d %H:%M:%S.%f"
+                ),
+                "EventType": "FileIOCreate",
+                "ProcessID": pid,
+            },
+        )
+
+    # Grandchild stops while child is still active
+    registry.register_process_stop(9102, now + timedelta(seconds=2), exit_code=0)
+    # Root launcher stops while child is still active
+    registry.register_process_stop(9100, now + timedelta(seconds=3), exit_code=0)
+
+    assert root.events_closed is True
+    assert len(root.events) == 0
+    assert child.events_closed is False
+    assert len(child.events) == 1
+    assert grandchild.events_closed is False
+    assert len(grandchild.events) == 1
+
+    # When child finishes max_horizon_s, both child and grandchild release buffers
+    registry.mark_evaluated(9101, 30.0, is_malicious=False)
+    assert child.events_closed is True
+    assert len(child.events) == 0
+    assert grandchild.events_closed is True
+    assert len(grandchild.events) == 0
+
+
+def test_mark_killed_and_cleanup_unlinks_parent_children(
+    registry: ProcessRegistry, now: datetime
+) -> None:
+    """mark_killed clears events, survives eval(True), and unlinks on TTL."""
+    parent_ts = now - timedelta(seconds=400)
+    # Unstarted parent
+    registry.add_event(
+        9200,
+        {
+            "Timestamp": parent_ts.strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "FileIOCreate",
+            "ProcessID": 9200,
+        },
+    )
+    parent = registry.get(9200)
+    assert parent is not None
+
+    child = registry.register_process_start(9201, 9200, "evil.exe", parent_ts)
+    registry.add_event(
+        9201,
+        {
+            "Timestamp": parent_ts.strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "FileIOWrite",
+            "ProcessID": 9201,
+        },
+    )
+    assert 9201 in parent.children
+
+    registry.mark_killed({9201})
+    assert child.status == ProcessStatus.KILLED
+    assert child.events_closed is True
+    assert len(child.events) == 0
+
+    registry.mark_evaluated(9201, 5.0, is_malicious=True)
+    assert child.status == ProcessStatus.KILLED
+
+    # Force stop_time past TTL
+    child.stop_time = now - timedelta(seconds=400)
+    removed = registry.cleanup_old_processes(
+        max_age_seconds=300.0, background_idle_seconds=60.0
+    )
+    # Both 9201 and unstarted parent 9200 (after unlinking 9201) can be cleaned
+    assert removed >= 1
+    assert registry.get(9201) is None
+    assert 9201 not in parent.children
+
+
+def test_latest_event_time_monotonic_and_no_reparse(
+    registry: ProcessRegistry, now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """latest_event_time updates monotonically; add_event skips parse_ts if given."""
+    import src.orchestrator.registry as reg_mod
+
+    t1 = now
+    t2 = now + timedelta(seconds=10)
+    t_older = now + timedelta(seconds=3)
+
+    registry.register_process_start(9301, 1, "app.exe", t1)
+    assert registry.latest_event_time == t1
+
+    def fail_parse(_ts: str | None) -> datetime:
+        raise AssertionError("parse_ts should not be called when timestamp is provided")
+
+    monkeypatch.setattr(reg_mod, "parse_ts", fail_parse)
+
+    registry.add_event(
+        9301,
+        {"Timestamp": t2.strftime("%Y-%m-%d %H:%M:%S.%f"), "EventType": "FileIOWrite"},
+        timestamp=t2,
+    )
+    assert registry.latest_event_time == t2
+
+    # Out-of-order older timestamp must not move latest_event_time backwards
+    registry.add_event(
+        9301,
+        {
+            "Timestamp": t_older.strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "FileIOCreate",
+        },
+        timestamp=t_older,
+    )
+    assert registry.latest_event_time == t2
+
+    registry.register_process_stop(9301, t_older, exit_code=0)
+    assert registry.latest_event_time == t2

@@ -82,7 +82,8 @@ class Orchestrator:
             )
 
         # 3. Data structures & Engines
-        self.registry = ProcessRegistry()
+        max_horizon_s = max(self.config.horizons) if self.config.horizons else 30.0
+        self.registry = ProcessRegistry(max_horizon_s=max_horizon_s)
         self.response_engine = ResponseEngine()
         self.audit_logger = AuditLogger(self.config.audit_log_path)
 
@@ -118,6 +119,8 @@ class Orchestrator:
             audit_logger=self.audit_logger,
             horizons=self.config.horizons,
             interval_s=self.config.timer_interval_s,
+            process_ttl_s=self.config.process_ttl_s,
+            is_caught_up_fn=lambda: self.ingestion_worker.is_caught_up,
         )
 
     def start(self) -> None:

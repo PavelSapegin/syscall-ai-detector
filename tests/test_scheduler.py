@@ -238,3 +238,210 @@ def test_scheduler_cascade_progression(
     assert records[0]["verdict"] == "BENIGN"
     assert records[1]["horizon_s"] == 5.0
     assert records[1]["verdict"] == "MALICIOUS"
+
+
+def test_scheduler_tick_passes_process_ttl_to_cleanup(
+    tmp_path: Path, dummy_features_json: Path
+) -> None:
+    """HorizonScheduler._tick() passes process_ttl_s to cleanup_old_processes."""
+    mock_registry = MagicMock(spec=ProcessRegistry)
+    mock_registry.get_candidate_roots_for_horizon.return_value = []
+    adapter = FeaturesAdapter(dummy_features_json)
+    inference = MagicMock(spec=InferenceEngine)
+    response = MagicMock(spec=ResponseEngine)
+    audit = AuditLogger(tmp_path / "audit_ttl.jsonl")
+
+    scheduler = HorizonScheduler(
+        registry=mock_registry,
+        features_adapter=adapter,
+        inference_engine=inference,
+        response_engine=response,
+        audit_logger=audit,
+        horizons=[5.0, 10.0],
+        process_ttl_s=123.0,
+    )
+    mock_registry.set_max_horizon.assert_called_once_with(10.0)
+
+    scheduler._tick()
+    mock_registry.cleanup_old_processes.assert_called_once_with(max_age_seconds=123.0)
+
+
+def test_orchestrator_passes_process_ttl_and_max_horizon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Orchestrator forwards config.process_ttl_s and max(config.horizons)."""
+    import importlib
+
+    from src.orchestrator.config import OrchestratorConfig
+    from src.orchestrator.main import Orchestrator
+
+    orch_main = importlib.import_module("src.orchestrator.main")
+    dummy_inf = MagicMock(spec=InferenceEngine)
+    dummy_inf.model = None
+    monkeypatch.setattr(
+        orch_main,
+        "InferenceEngine",
+        MagicMock(return_value=dummy_inf),
+    )
+
+    config = OrchestratorConfig(
+        horizons=[5.0, 15.0],
+        horizon=5.0,
+        process_ttl_s=456.0,
+        traces_path=tmp_path / "traces.jsonl",
+        audit_log_path=tmp_path / "audit.jsonl",
+        log_file_path=tmp_path / "orchestrator.log",
+        bypass_admin_check=True,
+        mock_mode=True,
+    )
+    orch = Orchestrator(config)
+    assert orch.scheduler.process_ttl_s == 456.0
+    assert orch.registry._max_horizon_s == 15.0
+
+
+def test_scheduler_uses_event_time_watermark_when_lagging(
+    tmp_path: Path, dummy_features_json: Path
+) -> None:
+    """When not caught up, scheduler evaluates against latest_event_time."""
+    registry = ProcessRegistry()
+    adapter = FeaturesAdapter(dummy_features_json)
+    inference = MagicMock(spec=InferenceEngine)
+    inference.threshold = 0.5
+    inference.get_threshold.return_value = 0.5
+    inference.predict.return_value = (0.1, False)
+    response = MagicMock(spec=ResponseEngine)
+    audit_path = tmp_path / "audit_watermark.jsonl"
+    audit = AuditLogger(audit_path)
+
+    scheduler = HorizonScheduler(
+        registry=registry,
+        features_adapter=adapter,
+        inference_engine=inference,
+        response_engine=response,
+        audit_logger=audit,
+        horizon=5.0,
+        is_caught_up_fn=lambda: False,
+    )
+
+    t0 = datetime.now() - timedelta(seconds=20.0)
+    registry.register_process_start(1101, 1, "app.exe", t0)
+    registry.add_event(
+        1101,
+        {
+            "Timestamp": (t0 + timedelta(seconds=2.0)).strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "FileIOCreate",
+            "ProcessID": 1101,
+        },
+    )
+
+    scheduler._tick()
+    assert inference.predict.call_count == 0
+    proc = registry.get(1101)
+    assert proc is not None
+    assert 5.0 not in proc.evaluated_horizons
+
+    # Advance latest_event_time to +5.2s
+    registry.add_event(
+        1101,
+        {
+            "Timestamp": (t0 + timedelta(seconds=5.2)).strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "FileIOWrite",
+            "ProcessID": 1101,
+        },
+    )
+    scheduler._tick()
+    assert inference.predict.call_count == 1
+    assert 5.0 in proc.evaluated_horizons
+    rec = json.loads(audit_path.read_text(encoding="utf-8").splitlines()[0])
+    assert rec["lifetime_s"] == pytest.approx(5.2, abs=0.05)
+
+
+def test_short_lived_process_not_evaluated_while_lagging(
+    tmp_path: Path, dummy_features_json: Path
+) -> None:
+    """Short-lived process stopped at +2s is not evaluated when lagging."""
+    registry = ProcessRegistry()
+    adapter = FeaturesAdapter(dummy_features_json)
+    inference = MagicMock(spec=InferenceEngine)
+    inference.threshold = 0.5
+    inference.get_threshold.return_value = 0.5
+    inference.predict.return_value = (0.9, True)
+    response = MagicMock(spec=ResponseEngine)
+    audit = AuditLogger(tmp_path / "audit_short.jsonl")
+
+    scheduler = HorizonScheduler(
+        registry=registry,
+        features_adapter=adapter,
+        inference_engine=inference,
+        response_engine=response,
+        audit_logger=audit,
+        horizon=5.0,
+        is_caught_up_fn=lambda: False,
+    )
+
+    t0 = datetime.now() - timedelta(seconds=20.0)
+    registry.register_process_start(1201, 1, "powershell.exe", t0)
+    registry.add_event(
+        1201,
+        {
+            "Timestamp": (t0 + timedelta(seconds=1.0)).strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "FileIOCreate",
+            "ProcessID": 1201,
+        },
+    )
+    scheduler._tick()
+    assert inference.predict.call_count == 0
+
+    stop_ts = t0 + timedelta(seconds=2.0)
+    registry.register_process_stop(1201, stop_ts, exit_code=0)
+    registry.add_event(
+        1201,
+        {
+            "Timestamp": stop_ts.strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "ProcessStop",
+            "ProcessID": 1201,
+        },
+    )
+    scheduler._tick()
+    assert inference.predict.call_count == 0
+
+
+def test_quiet_process_evaluated_via_wall_clock_at_eof(
+    tmp_path: Path, dummy_features_json: Path
+) -> None:
+    """When caught up at EOF, quiet process is evaluated using datetime.now()."""
+    registry = ProcessRegistry()
+    adapter = FeaturesAdapter(dummy_features_json)
+    inference = MagicMock(spec=InferenceEngine)
+    inference.threshold = 0.5
+    inference.get_threshold.return_value = 0.5
+    inference.predict.return_value = (0.1, False)
+    response = MagicMock(spec=ResponseEngine)
+    audit = AuditLogger(tmp_path / "audit_eof.jsonl")
+
+    scheduler = HorizonScheduler(
+        registry=registry,
+        features_adapter=adapter,
+        inference_engine=inference,
+        response_engine=response,
+        audit_logger=audit,
+        horizon=5.0,
+        is_caught_up_fn=lambda: True,
+    )
+
+    t0 = datetime.now() - timedelta(seconds=6.0)
+    registry.register_process_start(1301, 1, "idle.exe", t0)
+    registry.add_event(
+        1301,
+        {
+            "Timestamp": t0.strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "ProcessStart",
+            "ProcessID": 1301,
+        },
+    )
+
+    scheduler._tick()
+    assert inference.predict.call_count == 1
+    proc = registry.get(1301)
+    assert proc is not None
+    assert 5.0 in proc.evaluated_horizons

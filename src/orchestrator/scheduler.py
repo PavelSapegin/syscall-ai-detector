@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -30,6 +31,8 @@ class HorizonScheduler:
         horizon: float | None = None,
         horizons: list[float] | None = None,
         interval_s: float = 0.5,
+        process_ttl_s: float = 300.0,
+        is_caught_up_fn: Callable[[], bool] | None = None,
     ) -> None:
         self.registry = registry
         self.features_adapter = features_adapter
@@ -46,6 +49,12 @@ class HorizonScheduler:
 
         self.horizon = self.horizons[0]
         self.interval_s = interval_s
+        self.process_ttl_s = process_ttl_s
+        self._is_caught_up_fn = is_caught_up_fn
+
+        set_max_h = getattr(self.registry, "set_max_horizon", None)
+        if callable(set_max_h) and self.horizons:
+            set_max_h(max(self.horizons))
 
         self._stop_requested = threading.Event()
         self._thread: threading.Thread | None = None
@@ -69,7 +78,14 @@ class HorizonScheduler:
 
     def _tick(self) -> None:
         """Run an evaluation pass over candidate processes across cascade horizons."""
-        now = datetime.now()
+        if self._is_caught_up_fn is None or self._is_caught_up_fn():
+            now: datetime | None = datetime.now()
+        else:
+            now = self.registry.latest_event_time
+
+        if now is None:
+            self.registry.cleanup_old_processes(max_age_seconds=self.process_ttl_s)
+            return
 
         for h in self.horizons:
             if self._stop_requested.is_set():
@@ -248,7 +264,7 @@ class HorizonScheduler:
                     )
 
         # Cleanup old stopped processes
-        self.registry.cleanup_old_processes()
+        self.registry.cleanup_old_processes(max_age_seconds=self.process_ttl_s)
 
     def _loop(self) -> None:
         """Main timer loop."""

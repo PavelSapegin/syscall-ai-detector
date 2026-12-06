@@ -10,6 +10,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import TextIO
 
 from src.features import parse_ts
 from src.orchestrator.registry import ProcessRegistry
@@ -33,9 +34,15 @@ class EventIngestionWorker:
         self.poll_interval_s = poll_interval_s
 
         self._stop_requested = threading.Event()
+        self._caught_up = threading.Event()
         self._thread: threading.Thread | None = None
         self.events_processed = 0
         self.parse_errors = 0
+
+    @property
+    def is_caught_up(self) -> bool:
+        """Return True if the reader has caught up to EOF."""
+        return self._caught_up.is_set()
 
     def _ingest_line(self, raw_line: str) -> None:
         """Parse a single JSONL line and update the registry."""
@@ -83,8 +90,26 @@ class EventIngestionWorker:
             self.registry.register_process_stop(pid, ts, exit_code)
 
         # Store event
-        self.registry.add_event(pid, event)
+        self.registry.add_event(pid, event, timestamp=ts)
         self.events_processed += 1
+
+    def _check_rotation(
+        self, trace_f: TextIO, last_inode: int
+    ) -> tuple[TextIO, int, bool]:
+        """Check whether traces_path was rotated or truncated; reopen if needed."""
+        with contextlib.suppress(Exception):
+            curr_stat = os.stat(self.traces_path)
+            if curr_stat.st_ino != last_inode or curr_stat.st_size < trace_f.tell():
+                logger.info("Traces file rotated or truncated. Reopening...")
+                trace_f.close()
+                new_f = open(  # noqa: SIM115
+                    self.traces_path,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                new_inode = os.fstat(new_f.fileno()).st_ino
+                return new_f, new_inode, True
+        return trace_f, last_inode, False
 
     def _tail_loop(self) -> None:
         """Tail file continuously, handling file creation and rotation."""
@@ -100,36 +125,29 @@ class EventIngestionWorker:
             return
 
         try:
-            trace_f = open(self.traces_path, encoding="utf-8", errors="replace")  # noqa: SIM115
+            trace_f: TextIO = open(self.traces_path, encoding="utf-8", errors="replace")  # noqa: SIM115
             if not self.read_from_beginning:
                 trace_f.seek(0, os.SEEK_END)
 
             partial_line = ""
             last_inode = os.fstat(trace_f.fileno()).st_ino
+            last_rotation_check = time.monotonic()
 
             try:
                 while not self._stop_requested.is_set():
-                    # Check for file rotation or truncation
-                    with contextlib.suppress(Exception):
-                        curr_stat = os.stat(self.traces_path)
-                        if (
-                            curr_stat.st_ino != last_inode
-                            or curr_stat.st_size < trace_f.tell()
-                        ):
-                            logger.info(
-                                "Traces file rotated or truncated. Reopening..."
-                            )
-                            trace_f.close()
-                            trace_f = open(  # noqa: SIM115
-                                self.traces_path,
-                                encoding="utf-8",
-                                errors="replace",
-                            )
-                            last_inode = os.fstat(trace_f.fileno()).st_ino
+                    now_mono = time.monotonic()
+                    if now_mono - last_rotation_check >= 1.0:
+                        last_rotation_check = now_mono
+                        trace_f, last_inode, reopened = self._check_rotation(
+                            trace_f, last_inode
+                        )
+                        if reopened:
                             partial_line = ""
+                            continue
 
                     line = trace_f.readline()
                     if line:
+                        self._caught_up.clear()
                         if line.endswith("\n"):
                             full_line = partial_line + line
                             partial_line = ""
@@ -137,6 +155,14 @@ class EventIngestionWorker:
                         else:
                             partial_line += line
                     else:
+                        last_rotation_check = time.monotonic()
+                        trace_f, last_inode, reopened = self._check_rotation(
+                            trace_f, last_inode
+                        )
+                        if reopened:
+                            partial_line = ""
+                            continue
+                        self._caught_up.set()
                         time.sleep(self.poll_interval_s)
             finally:
                 trace_f.close()

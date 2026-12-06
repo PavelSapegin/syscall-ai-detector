@@ -6,6 +6,7 @@ import json
 import time
 from pathlib import Path
 
+import pytest
 from src.orchestrator.ingestion import EventIngestionWorker
 from src.orchestrator.registry import ProcessRegistry, ProcessStatus
 
@@ -60,7 +61,8 @@ def test_ingestion_routing(tmp_path: Path) -> None:
     assert proc is not None
     assert proc.image_file_name == "service.exe"
     assert proc.status == ProcessStatus.STOPPED
-    assert len(proc.events) == 3
+    assert proc.events_closed is True
+    assert len(proc.events) == 0
 
 
 def test_corrupted_json_and_incomplete_lines(tmp_path: Path) -> None:
@@ -147,3 +149,54 @@ def test_file_rotation(tmp_path: Path) -> None:
     worker.stop()
 
     assert registry.get(8888) is not None
+
+
+def test_ingestion_batches_stat_and_sets_caught_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """os.stat is called far fewer times than lines, and is_caught_up sets on EOF."""
+    import os
+
+    traces_path = tmp_path / "traces_500.jsonl"
+    events = [
+        {
+            "Timestamp": "2026-10-22 10:00:00.000",
+            "EventType": "FileIOCreate",
+            "ProcessID": 4000,
+            "FileName": f"C:\\tmp\\f{i}.txt",
+        }
+        for i in range(500)
+    ]
+    traces_path.write_text(
+        "".join(json.dumps(e) + "\n" for e in events), encoding="utf-8"
+    )
+
+    stat_calls = 0
+    real_stat = os.stat
+
+    def counting_stat(path: object, *args: object, **kwargs: object) -> os.stat_result:
+        nonlocal stat_calls
+        if str(path) == str(traces_path):
+            stat_calls += 1
+        return real_stat(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "stat", counting_stat)
+
+    registry = ProcessRegistry()
+    worker = EventIngestionWorker(
+        traces_path=traces_path,
+        registry=registry,
+        read_from_beginning=True,
+        poll_interval_s=0.02,
+    )
+    assert worker.is_caught_up is False
+    worker.start()
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and not worker.is_caught_up:
+        time.sleep(0.02)
+
+    worker.stop()
+    assert worker.events_processed == 500
+    assert worker.is_caught_up is True
+    assert stat_calls < 50
