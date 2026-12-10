@@ -30,6 +30,7 @@ class OrchestratorController:
         cwd: Path | None = None,
         dump_traces_path: Path | None = None,
         stats_out_path: Path | None = None,
+        timer_interval_s: float | None = None,
     ) -> None:
         self.traces_path = traces_path.resolve()
         self.audit_log_path = audit_log_path.resolve()
@@ -41,6 +42,7 @@ class OrchestratorController:
         self.cwd = cwd or Path.cwd()
         self.dump_traces_path = dump_traces_path.resolve() if dump_traces_path else None
         self.stats_out_path = stats_out_path.resolve() if stats_out_path else None
+        self.timer_interval_s = timer_interval_s
         self.process: subprocess.Popen[bytes] | None = None
 
     def monitor_command(self) -> str | None:
@@ -81,6 +83,8 @@ class OrchestratorController:
         ]
         if self.stats_out_path is not None:
             command.extend(["--stats-out", str(self.stats_out_path)])
+        if self.timer_interval_s is not None:
+            command.extend(["--timer-interval", str(self.timer_interval_s)])
         if self.mock_mode:
             command.extend(["--mock-mode", "--traces-path", str(self.traces_path)])
             if self.mock_trace:
