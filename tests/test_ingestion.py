@@ -361,9 +361,10 @@ def test_ingestion_pipe_mode_is_caught_up() -> None:
     # No lines yet -> caught up
     assert worker.is_caught_up is True
 
-    # Recent line + lagged event timestamp -> lagging (False)
+    # Recent line + lagged event timestamp (5s elapsed in monotonic ETW clock) -> False
     old_ts = datetime.now() - timedelta(seconds=5.0)
     registry.register_process_start(6300, 1, "lag.exe", old_ts)
+    registry._session_mono -= 5.0
     worker._last_line_monotonic = time.monotonic()
     assert worker.is_caught_up is False
 
@@ -371,7 +372,8 @@ def test_ingestion_pipe_mode_is_caught_up() -> None:
     worker._last_line_monotonic = time.monotonic() - 0.5
     assert worker.is_caught_up is True
 
-    # Recent line + near-real-time event timestamp (< 1s behind) -> caught up (True)
+    # Recent line + near-real-time event timestamp (< 2s behind) -> caught up (True)
+    registry.sync_session_clock()
     worker._last_line_monotonic = time.monotonic()
     registry.register_process_start(6301, 1, "live.exe", datetime.now())
     assert worker.is_caught_up is True

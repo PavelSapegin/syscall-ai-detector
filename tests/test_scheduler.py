@@ -77,7 +77,9 @@ def test_scheduler_tick_benign(scheduler_setup: dict) -> None:
         },
     )
 
-    # Run single tick
+    # Simulate 3.0s elapsed in monotonic ETW time and run single tick
+    assert registry._session_mono is not None
+    registry._session_mono -= 3.0
     scheduler._tick()
 
     proc = registry.get(555)
@@ -119,7 +121,9 @@ def test_scheduler_tick_malicious(scheduler_setup: dict) -> None:
         },
     )
 
-    # Run single tick
+    # Simulate 3.0s elapsed in monotonic ETW time and run single tick
+    assert registry._session_mono is not None
+    registry._session_mono -= 3.0
     scheduler._tick()
 
     proc = registry.get(666)
@@ -221,6 +225,8 @@ def test_scheduler_cascade_progression(
     # 1. Horizon 2.0s is evaluated -> predict returns False -> 2.0 in evaluated_horizons
     # 2. Horizon 5.0s is evaluated -> predict returns True -> Process 9001 is killed!
     # 3. Horizon 10.0s: age (6.0s) has not reached 10.0s, plus process not alive
+    assert registry._session_mono is not None
+    registry._session_mono -= 6.0
     scheduler._tick()
 
     proc = registry.get(9001)
@@ -440,8 +446,73 @@ def test_quiet_process_evaluated_via_wall_clock_at_eof(
         },
     )
 
+    # Simulate 6.0s elapsed at quiet EOF in monotonic ETW time
+    assert registry._session_mono is not None
+    registry._session_mono -= 6.0
     scheduler._tick()
     assert inference.predict.call_count == 1
     proc = registry.get(1301)
     assert proc is not None
     assert 5.0 in proc.evaluated_horizons
+
+
+def test_scheduler_immune_to_wall_clock_jumps(
+    tmp_path: Path, dummy_features_json: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """+10s and -10s time.time() jumps must not skew horizon evaluation or jitter."""
+    import src.orchestrator.registry as reg_mod
+
+    fake_mono = 1000.0
+    fake_wall = 1_700_000_000.0
+    monkeypatch.setattr(reg_mod.time, "monotonic", lambda: fake_mono)
+    monkeypatch.setattr(reg_mod.time, "time", lambda: fake_wall)
+
+    registry = ProcessRegistry()
+    adapter = FeaturesAdapter(dummy_features_json)
+    inference = MagicMock(spec=InferenceEngine)
+    inference.threshold = 0.5
+    inference.get_threshold.return_value = 0.5
+    inference.predict.return_value = (0.1, False)
+    response = MagicMock(spec=ResponseEngine)
+    audit_path = tmp_path / "audit_jump.jsonl"
+    audit = AuditLogger(audit_path)
+
+    scheduler = HorizonScheduler(
+        registry=registry,
+        features_adapter=adapter,
+        inference_engine=inference,
+        response_engine=response,
+        audit_logger=audit,
+        horizon=5.0,
+        is_caught_up_fn=lambda: True,
+    )
+
+    t0 = datetime.fromtimestamp(fake_wall)
+    registry.register_process_start(1401, 1, "app.exe", t0)
+    registry.add_event(
+        1401,
+        {
+            "Timestamp": t0.strftime("%Y-%m-%d %H:%M:%S.%f"),
+            "EventType": "ProcessStart",
+            "ProcessID": 1401,
+        },
+    )
+
+    # Wall clock jumps +10s forward, while only 2.0s monotonic elapsed
+    fake_wall += 10.0
+    fake_mono += 2.0
+    scheduler._tick()
+    assert inference.predict.call_count == 0
+
+    # Wall clock jumps -20s backward (-10s from t0), while monotonic reaches +5.15s
+    fake_wall -= 20.0
+    fake_mono += 3.15
+    scheduler._tick()
+    assert inference.predict.call_count == 1
+    proc = registry.get(1401)
+    assert proc is not None
+    assert 5.0 in proc.evaluated_horizons
+
+    rec = json.loads(audit_path.read_text(encoding="utf-8").splitlines()[0])
+    assert rec["lifetime_s"] == pytest.approx(5.15, abs=0.05)
+    assert rec["timings_ms"]["scheduling_jitter_ms"] == pytest.approx(150.0, abs=50.0)

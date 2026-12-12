@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -63,6 +64,19 @@ class ProcessRegistry:
         self._unstarted_ttl_s = unstarted_ttl_s
         self._max_horizon_s = float(max_horizon_s)
         self._latest_event_time: datetime | None = None
+        self._latest_etw_ts: float | None = None
+        self._session_wall_ts: float = time.time()
+        self._session_mono: float = time.monotonic()
+        self._etw_mono_offset: float | None = None
+        self._use_event_offset: bool = False
+
+    def sync_session_clock(self) -> None:
+        """Anchor monotonic ETW clock to current wall time at session start."""
+        with self._lock:
+            self._session_wall_ts = time.time()
+            self._session_mono = time.monotonic()
+            self._etw_mono_offset = None
+            self._use_event_offset = False
 
     @property
     def latest_event_time(self) -> datetime | None:
@@ -70,12 +84,35 @@ class ProcessRegistry:
         with self._lock:
             return self._latest_event_time
 
+    def current_etw_time(self) -> float:
+        """Return monotonic current time in the ETW event timestamp scale."""
+        with self._lock:
+            mono = time.monotonic()
+            if self._use_event_offset and self._etw_mono_offset is not None:
+                base = mono + self._etw_mono_offset
+            else:
+                base = self._session_wall_ts + max(0.0, mono - self._session_mono)
+            if self._latest_etw_ts is not None:
+                return max(self._latest_etw_ts, base)
+            return base
+
     def _update_latest_event_time(self, ts: datetime | None) -> None:
         if ts is None:
             return
+        ts_epoch = ts.timestamp()
+        mono = time.monotonic()
         with self._lock:
+            if self._latest_etw_ts is None or ts_epoch > self._latest_etw_ts:
+                self._latest_etw_ts = ts_epoch
             if self._latest_event_time is None or ts > self._latest_event_time:
                 self._latest_event_time = ts
+
+            session_now = self._session_wall_ts + max(0.0, mono - self._session_mono)
+            if self._etw_mono_offset is None and abs(ts_epoch - session_now) > 30.0:
+                self._use_event_offset = True
+            offset = ts_epoch - mono
+            if self._etw_mono_offset is None or offset > self._etw_mono_offset:
+                self._etw_mono_offset = offset
 
     def set_max_horizon(self, max_horizon_s: float) -> None:
         """Update the upper cascade horizon threshold."""

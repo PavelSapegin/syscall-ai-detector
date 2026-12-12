@@ -629,3 +629,74 @@ def test_latest_event_time_monotonic_and_no_reparse(
 
     registry.register_process_stop(9301, t_older, exit_code=0)
     assert registry.latest_event_time == t2
+
+
+def test_live_session_clock_eliminates_etw_startup_lag_and_wall_jumps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Session clock eliminates 1.5s ETW startup lag and ignores time.time() jumps."""
+    import src.orchestrator.registry as reg_mod
+
+    fake_wall = 1_700_000_000.0
+    fake_mono = 10.0
+    monkeypatch.setattr(reg_mod.time, "time", lambda: fake_wall)
+    monkeypatch.setattr(reg_mod.time, "monotonic", lambda: fake_mono)
+
+    reg = ProcessRegistry()
+    reg.sync_session_clock()
+
+    # First event ts=1_700_000_000.0 arrives 1.5s late at mono=11.5
+    fake_mono = 11.5
+    reg.register_process_start(
+        101, 1, "app.exe", datetime.fromtimestamp(1_700_000_000.0)
+    )
+    assert reg._use_event_offset is False
+
+    # Wall clock jumps +10s and -10s while mono reaches 15.0
+    fake_wall = 1_700_000_010.0
+    fake_mono = 13.0
+    assert reg.current_etw_time() == pytest.approx(1_700_000_003.0)
+
+    fake_wall = 1_699_999_990.0
+    fake_mono = 15.0
+    assert reg.current_etw_time() == pytest.approx(1_700_000_005.0)
+
+
+def test_historical_events_auto_enable_event_offset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Historical/synthetic timestamps (>30s from session_now) auto-enable offset."""
+    import src.orchestrator.registry as reg_mod
+
+    fake_wall = 1_700_000_000.0
+    fake_mono = 50.0
+    monkeypatch.setattr(reg_mod.time, "time", lambda: fake_wall)
+    monkeypatch.setattr(reg_mod.time, "monotonic", lambda: fake_mono)
+
+    reg = ProcessRegistry()
+    reg.sync_session_clock()
+
+    # Historical event at ts=1_600_000_000.0 while mono=50.0 -> offset=1_599_999_950.0
+    hist_ts = 1_600_000_000.0
+    reg.register_process_start(201, 1, "hist.exe", datetime.fromtimestamp(hist_ts))
+    assert reg._use_event_offset is True
+    assert reg._etw_mono_offset == pytest.approx(hist_ts - 50.0)
+    assert reg.current_etw_time() == pytest.approx(hist_ts)
+
+    # Advance mono by 3.0s -> current_etw_time advances by 3.0s
+    fake_mono = 53.0
+    assert reg.current_etw_time() == pytest.approx(hist_ts + 3.0)
+
+    # Newer event at ts=hist_ts+5.0 when mono=53.0 -> offset=max(..., hist_ts+5-53)
+    reg.add_event(
+        201,
+        {
+            "Timestamp": datetime.fromtimestamp(hist_ts + 5.0).strftime(
+                "%Y-%m-%d %H:%M:%S.%f"
+            ),
+            "EventType": "FileIOCreate",
+        },
+        timestamp=datetime.fromtimestamp(hist_ts + 5.0),
+    )
+    assert reg._etw_mono_offset == pytest.approx(hist_ts + 5.0 - 53.0)
+    assert reg.current_etw_time() == pytest.approx(hist_ts + 5.0)

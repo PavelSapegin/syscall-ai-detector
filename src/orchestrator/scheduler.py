@@ -33,6 +33,7 @@ class HorizonScheduler:
         interval_s: float = 0.5,
         process_ttl_s: float = 300.0,
         is_caught_up_fn: Callable[[], bool] | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self.registry = registry
         self.features_adapter = features_adapter
@@ -51,6 +52,7 @@ class HorizonScheduler:
         self.interval_s = interval_s
         self.process_ttl_s = process_ttl_s
         self._is_caught_up_fn = is_caught_up_fn
+        self._clock = clock
 
         set_max_h = getattr(self.registry, "set_max_horizon", None)
         if callable(set_max_h) and self.horizons:
@@ -78,8 +80,15 @@ class HorizonScheduler:
 
     def _tick(self) -> None:
         """Run an evaluation pass over candidate processes across cascade horizons."""
-        if self._is_caught_up_fn is None or self._is_caught_up_fn():
-            now: datetime | None = datetime.now()
+        if self._clock is not None:
+            now: datetime | None = datetime.fromtimestamp(self._clock())
+        elif self._is_caught_up_fn is None or self._is_caught_up_fn():
+            etw_ts = self.registry.current_etw_time()
+            now = (
+                datetime.fromtimestamp(etw_ts)
+                if isinstance(etw_ts, (int, float))
+                else datetime.now()
+            )
         else:
             now = self.registry.latest_event_time
 

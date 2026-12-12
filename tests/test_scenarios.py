@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -259,3 +260,92 @@ time.sleep(0.15)
             break
         time.sleep(0.05)
     assert still_alive == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows named mmap")
+def test_progress_channel_survives_child_kill(tmp_path: Path) -> None:
+    """Progress written by child via shared memory is readable after process.kill()."""
+    import subprocess
+    import sys
+    import time
+
+    from benchmarks.scenarios.sandbox import ProgressChannel
+
+    channel = ProgressChannel(create=True)
+    worker_py = tmp_path / "shm_worker.py"
+    worker_py.write_text(
+        f"""
+import sys, time
+sys.path.insert(0, {str(Path.cwd())!r})
+from benchmarks.scenarios.sandbox import ProgressChannel
+
+ch = ProgressChannel(name={channel.name!r}, create=False)
+ch.update("recon_commands_executed", 3)
+ch.update("stages_completed", 2)
+time.sleep(10)
+""",
+        encoding="utf-8",
+    )
+
+    try:
+        proc = subprocess.Popen([sys.executable, str(worker_py)])
+        deadline = time.monotonic() + 3.0
+        data: dict[str, Any] = {}
+        while time.monotonic() < deadline:
+            data = channel.read()
+            if data.get("stages_completed") == 2:
+                break
+            time.sleep(0.02)
+        assert data.get("recon_commands_executed") == 3
+        assert data.get("stages_completed") == 2
+
+        proc.kill()
+        proc.wait(timeout=2.0)
+
+        after_kill = channel.read()
+        assert after_kill == {
+            "recon_commands_executed": 3,
+            "stages_completed": 2,
+        }
+    finally:
+        channel.close(unlink=True)
+
+
+def test_progress_channel_noop_on_posix() -> None:
+    """On non-Windows platforms ProgressChannel safely acts as a no-op."""
+    if os.name == "nt":
+        pytest.skip("POSIX no-op check")
+    from benchmarks.scenarios.sandbox import ProgressChannel
+
+    ch = ProgressChannel(create=True)
+    ch.update("stages_completed", 3)
+    assert ch.read() == {}
+    ch.close(unlink=True)
+
+
+def test_s1_and_s5_actual_metrics_on_abort_with_and_without_progress(
+    tmp_path: Path,
+) -> None:
+    """S1 and S5 return progress counts when given and default to 0 without."""
+    s1 = get_scenario("S1_dropper_persistence")
+    s5 = get_scenario("S5_tampering_recon")
+
+    s1_dir = tmp_path / "sbx_s1"
+    s1_dir.mkdir()
+    assert s1.actual_metrics_on_abort(s1_dir)["stages_completed"] == 0
+    assert (
+        s1.actual_metrics_on_abort(s1_dir, progress={"stages_completed": 4})[
+            "stages_completed"
+        ]
+        == 4
+    )
+
+    s5_dir = tmp_path / "sbx_s5"
+    s5_dir.mkdir()
+    assert s5.actual_metrics_on_abort(s5_dir)["recon_commands_executed"] == 0
+    assert (
+        s5.actual_metrics_on_abort(s5_dir, progress={"recon_commands_executed": 3})[
+            "recon_commands_executed"
+        ]
+        == 3
+    )

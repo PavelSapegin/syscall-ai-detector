@@ -61,9 +61,11 @@ class EventIngestionWorker:
         if time.monotonic() - last_line >= 0.25:
             return True
         latest = self.registry.latest_event_time
-        return bool(
-            latest is not None and (datetime.now() - latest).total_seconds() < 1.0
-        )
+        if latest is not None:
+            etw_now = self.registry.current_etw_time()
+            if etw_now - latest.timestamp() < 2.0:
+                return True
+        return False
 
     def get_traces_stats(self) -> dict[str, float | int]:
         """Return stream/file throughput statistics matching benchmarks schema."""

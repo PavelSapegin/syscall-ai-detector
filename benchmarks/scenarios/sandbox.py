@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import contextlib
 import http.server
+import json
+import mmap
 import os
 import shutil
 import tempfile
 import threading
+import time
 from functools import partial
 from pathlib import Path
 from typing import Any
+
+from benchmarks.scenarios.models import MetricValue
 
 psutil: Any = None
 try:
@@ -57,6 +62,72 @@ def _is_safe_to_remove(path: Path) -> bool:
     return resolved not in protected
 
 
+class ProgressChannel:
+    """Windows named-mmap JSON progress channel (no-op on POSIX)."""
+
+    BUFFER_SIZE = 4096
+
+    def __init__(
+        self,
+        name: str | None = None,
+        create: bool = False,
+        size: int = BUFFER_SIZE,
+    ) -> None:
+        self._size = size
+        self._data: dict[str, MetricValue] = {}
+        self._mmap: mmap.mmap | None = None
+
+        if create:
+            self.name = (
+                name
+                or f"Local\\SyscallBenchProgress_{os.getpid()}_{time.monotonic_ns()}"
+            )
+        else:
+            if not name:
+                raise ValueError("ProgressChannel name is required when create=False")
+            self.name = name
+
+        if os.name == "nt":
+            self._mmap = mmap.mmap(
+                -1,
+                self._size,
+                tagname=self.name,  # type: ignore[call-arg]
+            )
+            if create:
+                self._mmap.seek(0)
+                self._mmap.write(b"\x00" * self._size)
+
+    def update(self, key: str, value: MetricValue) -> None:
+        if self._mmap is None:
+            return
+        self._data[key] = value
+        raw = json.dumps(self._data).encode("utf-8") + b"\x00"
+        if len(raw) > self._size:
+            raise ValueError(f"Progress payload exceeds {self._size} bytes")
+        self._mmap.seek(0)
+        self._mmap.write(raw)
+
+    def read(self) -> dict[str, MetricValue]:
+        if self._mmap is None:
+            return {}
+        self._mmap.seek(0)
+        raw = self._mmap.read(self._size).split(b"\x00", 1)[0]
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+    def close(self, unlink: bool = False) -> None:
+        _ = unlink
+        if self._mmap is not None:
+            with contextlib.suppress(OSError):
+                self._mmap.close()
+            self._mmap = None
+
+
 class SandboxManager:
     """Owns filesystem, registry, HTTP, and process cleanup for a scenario."""
 
@@ -64,13 +135,23 @@ class SandboxManager:
     RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
     DEFENDER_POLICY_HKCU_PATH = r"Software\Policies\Microsoft\Windows Defender"
 
-    def __init__(self, sandbox_dir: Path | None = None, dry_run: bool = False) -> None:
+    def __init__(
+        self,
+        sandbox_dir: Path | None = None,
+        dry_run: bool = False,
+        progress_shm_name: str | None = None,
+    ) -> None:
         self.root = (sandbox_dir or default_sandbox_root("temp")).expanduser()
         self.dry_run = dry_run
         self.tracked_pids: set[int] = set()
         self._server: http.server.ThreadingHTTPServer | None = None
         self._server_thread: threading.Thread | None = None
         self._registry_values: set[str] = set()
+        self._progress: ProgressChannel | None = (
+            ProgressChannel(name=progress_shm_name, create=False)
+            if progress_shm_name
+            else None
+        )
 
     def prepare(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -114,6 +195,15 @@ class SandboxManager:
 
     def register_pid(self, pid: int) -> None:
         self.tracked_pids.add(pid)
+
+    def record_progress(self, key: str, value: MetricValue) -> None:
+        if self._progress is not None:
+            self._progress.update(key, value)
+
+    def close_progress(self) -> None:
+        if self._progress is not None:
+            self._progress.close(unlink=False)
+            self._progress = None
 
     def register_run_value(self, suffix: str, value_data: str) -> bool:
         value_name = f"{self.REGISTRY_PREFIX}{suffix}"
@@ -233,6 +323,7 @@ class SandboxManager:
             self._server.server_close()
             self._server = None
         self._cleanup_registry()
+        self.close_progress()
         if self.root.exists() and _is_safe_to_remove(self.root):
             shutil.rmtree(self.root, ignore_errors=True)
         self.tracked_pids.clear()

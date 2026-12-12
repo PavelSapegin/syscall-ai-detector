@@ -152,13 +152,16 @@ class Orchestrator:
         # Start monitor and ingestion
         if self.mock_monitor:
             self.ingestion_worker.start()
+            self.registry.sync_session_clock()
             self.mock_monitor.start()
         elif self.monitor_supervisor:
+            self.registry.sync_session_clock()
             success = self.monitor_supervisor.start()
             if not success:
                 logger.error("Failed to start monitor supervisor!")
             self.ingestion_worker.start()
         else:
+            self.registry.sync_session_clock()
             self.ingestion_worker.start()
 
         # Start scheduler

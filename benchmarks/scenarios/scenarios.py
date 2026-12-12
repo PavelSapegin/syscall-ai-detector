@@ -52,6 +52,7 @@ def _count_payload_files(sandbox_dir: Path) -> int:
 
 
 class S1DropperPersistence(BaseScenario):
+    uses_progress_channel = True
     metadata = ScenarioMetadata(
         "S1_dropper_persistence",
         "Dropper and persistence",
@@ -95,6 +96,7 @@ class S1DropperPersistence(BaseScenario):
                 files += _write_payloads(sandbox, 2, "s1_stage")
             else:
                 files += _write_payloads(sandbox, 2, "s1_final")
+            sandbox.record_progress("stages_completed", stage + 1)
             time.sleep(2.0)
         return {
             "dropped_files_count": files,
@@ -102,12 +104,18 @@ class S1DropperPersistence(BaseScenario):
             "stages_completed": stages,
         }
 
-    def actual_metrics_on_abort(self, sandbox_dir: Path) -> dict[str, MetricValue]:
+    def actual_metrics_on_abort(
+        self,
+        sandbox_dir: Path,
+        progress: dict[str, MetricValue] | None = None,
+    ) -> dict[str, MetricValue]:
         reg = 1 if SandboxManager(sandbox_dir).has_run_value("S1") else 0
+        raw = (progress or {}).get("stages_completed")
+        stages = raw if isinstance(raw, int) and not isinstance(raw, bool) else 0
         return {
             "dropped_files_count": _count_payload_files(sandbox_dir),
             "registry_keys_created": reg,
-            "stages_completed": 0,
+            "stages_completed": stages,
         }
 
     def dry_run_metrics(self) -> dict[str, MetricValue]:
@@ -142,7 +150,11 @@ class S2DelayedEvasion10s(BaseScenario):
             "registry_keys_created": 1,
         }
 
-    def actual_metrics_on_abort(self, sandbox_dir: Path) -> dict[str, MetricValue]:
+    def actual_metrics_on_abort(
+        self,
+        sandbox_dir: Path,
+        progress: dict[str, MetricValue] | None = None,
+    ) -> dict[str, MetricValue]:
         started = (sandbox_dir / ".malicious_phase_started").exists()
         reg = 1 if SandboxManager(sandbox_dir).has_run_value("S2") else 0
         return {
@@ -185,7 +197,11 @@ class S3DelayedEvasion30s(BaseScenario):
             "registry_keys_created": 1,
         }
 
-    def actual_metrics_on_abort(self, sandbox_dir: Path) -> dict[str, MetricValue]:
+    def actual_metrics_on_abort(
+        self,
+        sandbox_dir: Path,
+        progress: dict[str, MetricValue] | None = None,
+    ) -> dict[str, MetricValue]:
         started = (sandbox_dir / ".malicious_phase_started").exists()
         reg = 1 if SandboxManager(sandbox_dir).has_run_value("S3") else 0
         return {
@@ -245,7 +261,11 @@ class S4RansomwareSim(BaseScenario):
             "saved_ratio_pct": (saved / len(files) * 100.0) if files else 100.0,
         }
 
-    def actual_metrics_on_abort(self, sandbox_dir: Path) -> dict[str, MetricValue]:
+    def actual_metrics_on_abort(
+        self,
+        sandbox_dir: Path,
+        progress: dict[str, MetricValue] | None = None,
+    ) -> dict[str, MetricValue]:
         target = sandbox_dir / "ransomware_target"
         if not target.exists():
             return {
@@ -275,6 +295,7 @@ class S4RansomwareSim(BaseScenario):
 
 
 class S5TamperingRecon(BaseScenario):
+    uses_progress_channel = True
     metadata = ScenarioMetadata(
         "S5_tampering_recon",
         "Reconnaissance and defense-policy access",
@@ -298,6 +319,7 @@ class S5TamperingRecon(BaseScenario):
         for command in commands:
             if _spawn(sandbox, command) is not None:
                 executed += 1
+                sandbox.record_progress("recon_commands_executed", executed)
             report.append(" ".join(command))
             time.sleep(2.0)
         sandbox.write_text("recon_report.txt", "\n".join(report))
@@ -308,9 +330,15 @@ class S5TamperingRecon(BaseScenario):
             "recon_report_created": True,
         }
 
-    def actual_metrics_on_abort(self, sandbox_dir: Path) -> dict[str, MetricValue]:
+    def actual_metrics_on_abort(
+        self,
+        sandbox_dir: Path,
+        progress: dict[str, MetricValue] | None = None,
+    ) -> dict[str, MetricValue]:
+        raw = (progress or {}).get("recon_commands_executed")
+        executed = raw if isinstance(raw, int) and not isinstance(raw, bool) else 0
         return {
-            "recon_commands_executed": 0,
+            "recon_commands_executed": executed,
             "tampering_ops_attempted": 1,
             "recon_report_created": (sandbox_dir / "recon_report.txt").exists(),
         }
@@ -361,7 +389,11 @@ class S6OrphanTree(BaseScenario):
             "registry_keys_created": 1,
         }
 
-    def actual_metrics_on_abort(self, sandbox_dir: Path) -> dict[str, MetricValue]:
+    def actual_metrics_on_abort(
+        self,
+        sandbox_dir: Path,
+        progress: dict[str, MetricValue] | None = None,
+    ) -> dict[str, MetricValue]:
         dropped = 1 if (sandbox_dir / "orphan_payload.ps1").exists() else 0
         reg = 1 if SandboxManager(sandbox_dir).has_run_value("S6") else 0
         return {
@@ -399,7 +431,11 @@ class S7SlowLowBoundary(BaseScenario):
             "dropped_files_count": files,
         }
 
-    def actual_metrics_on_abort(self, sandbox_dir: Path) -> dict[str, MetricValue]:
+    def actual_metrics_on_abort(
+        self,
+        sandbox_dir: Path,
+        progress: dict[str, MetricValue] | None = None,
+    ) -> dict[str, MetricValue]:
         return {
             "sleep_sec": 34.0,
             "malicious_phase_completed": (
@@ -510,7 +546,11 @@ class B2BenignPythonWorkload(BaseScenario):
             time.sleep(1.0)
         return {"files_processed": processed, "completed_cleanly": True}
 
-    def actual_metrics_on_abort(self, sandbox_dir: Path) -> dict[str, MetricValue]:
+    def actual_metrics_on_abort(
+        self,
+        sandbox_dir: Path,
+        progress: dict[str, MetricValue] | None = None,
+    ) -> dict[str, MetricValue]:
         count = 0
         for sub in ("json", "csv"):
             folder = sandbox_dir / sub

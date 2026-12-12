@@ -12,7 +12,11 @@ from pathlib import Path
 from typing import Any
 
 from benchmarks.scenarios.models import MetricValue, ScenarioMetadata, ScenarioResult
-from benchmarks.scenarios.sandbox import SandboxManager, default_sandbox_root
+from benchmarks.scenarios.sandbox import (
+    ProgressChannel,
+    SandboxManager,
+    default_sandbox_root,
+)
 
 psutil: Any = None
 try:
@@ -31,6 +35,7 @@ class BaseScenario(ABC):
     metadata: ScenarioMetadata
     post_root_exit_wait_sec = 0.0
     post_death_audit_wait_sec = 0.4
+    uses_progress_channel = False
     sandbox_purpose = "temp"
 
     def __init__(self) -> None:
@@ -70,8 +75,13 @@ class BaseScenario(ABC):
         manager.prepare()
         result_path = manager.path(f".{self.metadata.scenario_id}.result.json")
         result_path.unlink(missing_ok=True)
+        progress_channel = (
+            ProgressChannel(create=True) if self.uses_progress_channel else None
+        )
         env = os.environ.copy()
         env["SYSCALL_BENCH_HTTP_URL"] = manager.local_http_url
+        if progress_channel is not None:
+            env["SYSCALL_BENCH_PROGRESS_SHM"] = progress_channel.name
         command = [
             sys.executable,
             "-m",
@@ -83,71 +93,92 @@ class BaseScenario(ABC):
             "--result-file",
             str(result_path),
         ]
-        process = subprocess.Popen(command, env=env)  # noqa: S603
-        manager.register_pid(process.pid)
-        observed_pids: set[int] = {process.pid}
+        try:
+            process = subprocess.Popen(command, env=env)  # noqa: S603
+            manager.register_pid(process.pid)
+            observed_pids: set[int] = {process.pid}
 
-        def _poll_tree() -> set[int]:
-            alive = manager.process_tree()
-            for pid in alive:
-                observed_pids.add(pid)
-                manager.register_pid(pid)
-            return alive
+            def _poll_tree() -> set[int]:
+                alive = manager.process_tree()
+                for pid in alive:
+                    observed_pids.add(pid)
+                    manager.register_pid(pid)
+                return alive
 
-        deadline = time.monotonic() + timeout_sec
-        while process.poll() is None and time.monotonic() < deadline:
-            _poll_tree()
-            time.sleep(0.05)
-        timed_out = process.poll() is None
-        if timed_out:
-            if psutil is None:
-                raise RuntimeError("psutil is required for timed-out scenario cleanup")
-            for pid in _poll_tree():
-                with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
-                    psutil.Process(pid).kill()
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            process.wait(timeout=5.0)
-        if not timed_out and self.post_root_exit_wait_sec > 0:
-            grace_deadline = time.monotonic() + self.post_root_exit_wait_sec
-            while time.monotonic() < grace_deadline:
-                alive = _poll_tree()
-                if not alive:
-                    break
+            deadline = time.monotonic() + timeout_sec
+            while process.poll() is None and time.monotonic() < deadline:
+                _poll_tree()
                 time.sleep(0.05)
-        ended_mono = time.monotonic()
-        ended_utc = _utc_now()
-        surviving = sorted(_poll_tree())
-        if (
-            not timed_out
-            and not surviving
-            and self.post_death_audit_wait_sec > 0
-            and (
-                self.post_root_exit_wait_sec > 0 or process.returncode not in (0, None)
+            timed_out = process.poll() is None
+            if timed_out:
+                if psutil is None:
+                    raise RuntimeError(
+                        "psutil is required for timed-out scenario cleanup"
+                    )
+                for pid in _poll_tree():
+                    with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
+                        psutil.Process(pid).kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=5.0)
+            if not timed_out and self.post_root_exit_wait_sec > 0:
+                grace_deadline = time.monotonic() + self.post_root_exit_wait_sec
+                while time.monotonic() < grace_deadline:
+                    alive = _poll_tree()
+                    if not alive:
+                        break
+                    time.sleep(0.05)
+            ended_mono = time.monotonic()
+            ended_utc = _utc_now()
+            surviving = sorted(_poll_tree())
+            if (
+                not timed_out
+                and not surviving
+                and self.post_death_audit_wait_sec > 0
+                and (
+                    self.post_root_exit_wait_sec > 0
+                    or process.returncode not in (0, None)
+                )
+            ):
+                time.sleep(self.post_death_audit_wait_sec)
+            spawned = sorted(observed_pids - {process.pid})
+            metrics: dict[str, MetricValue] = {}
+            if result_path.exists():
+                try:
+                    metrics = json.loads(result_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    metrics = {}
+            final_metrics = (
+                metrics
+                if result_path.exists()
+                else self.actual_metrics_on_abort(
+                    sandbox_dir,
+                    progress=(
+                        progress_channel.read()
+                        if progress_channel is not None
+                        else None
+                    ),
+                )
             )
-        ):
-            time.sleep(self.post_death_audit_wait_sec)
-        spawned = sorted(observed_pids - {process.pid})
-        metrics: dict[str, MetricValue] = {}
-        if result_path.exists():
-            try:
-                metrics = json.loads(result_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                metrics = {}
-        return self._result(
-            started_utc,
-            started_mono,
-            ended_utc,
-            process.pid,
-            spawned,
-            not timed_out and process.returncode not in (0, None),
-            surviving,
-            metrics
-            if result_path.exists()
-            else self.actual_metrics_on_abort(sandbox_dir),
-            ended_mono=ended_mono,
-        )
+            return self._result(
+                started_utc,
+                started_mono,
+                ended_utc,
+                process.pid,
+                spawned,
+                not timed_out and process.returncode not in (0, None),
+                surviving,
+                final_metrics,
+                ended_mono=ended_mono,
+            )
+        finally:
+            if progress_channel is not None:
+                progress_channel.close(unlink=True)
 
-    def actual_metrics_on_abort(self, sandbox_dir: Path) -> dict[str, MetricValue]:
+    def actual_metrics_on_abort(
+        self,
+        sandbox_dir: Path,
+        progress: dict[str, MetricValue] | None = None,
+    ) -> dict[str, MetricValue]:
         """Compute actual impact metrics from disk/registry when worker is killed."""
         return {}
 
