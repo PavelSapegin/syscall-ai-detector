@@ -30,7 +30,7 @@ class HorizonScheduler:
         audit_logger: AuditLogger,
         horizon: float | None = None,
         horizons: list[float] | None = None,
-        interval_s: float = 0.5,
+        interval_s: float = 0.2,
         process_ttl_s: float = 300.0,
         is_caught_up_fn: Callable[[], bool] | None = None,
         clock: Callable[[], float] | None = None,

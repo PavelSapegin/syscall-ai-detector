@@ -46,7 +46,7 @@ class OrchestratorConfig:
     log_file_path: Path = Path("out/orchestrator.log")
 
     # Horizon scheduler tick interval in seconds
-    timer_interval_s: float = 0.5
+    timer_interval_s: float = 0.2
 
     # Whether to bypass admin check (useful for debugging/local tests)
     bypass_admin_check: bool = False
@@ -170,7 +170,7 @@ def parse_args(args: list[str] | None = None) -> OrchestratorConfig:
     parser.add_argument(
         "--timer-interval",
         type=float,
-        default=0.5,
+        default=0.2,
         help="Interval in seconds for the horizon scheduler loop",
     )
     parser.add_argument(

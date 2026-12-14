@@ -26,7 +26,7 @@ def test_default_config() -> None:
     assert cfg.monitor_cmd is None
     assert cfg.audit_log_path == Path("out/audit.jsonl")
     assert cfg.log_file_path == Path("out/orchestrator.log")
-    assert cfg.timer_interval_s == 0.5
+    assert cfg.timer_interval_s == 0.2
     assert not cfg.bypass_admin_check
     assert not cfg.mock_mode
     assert cfg.mock_speedup == 1.0

@@ -47,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", type=Path, default=Path("out/benchmarks"))
     parser.add_argument("--keep-traces", action="store_true")
     parser.add_argument("--mock-mode", action="store_true")
-    parser.add_argument("--timer-interval", type=float, default=0.5)
+    parser.add_argument("--timer-interval", type=float, default=0.2)
     return parser
 
 
