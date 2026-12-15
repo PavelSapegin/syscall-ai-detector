@@ -4,7 +4,7 @@
 
 ## Быстрый старт
 
-Веса моделей в `out/models/` не хранятся в Git: перед запуском скачайте архив `models.zip` из GitHub Releases ([`v1.0.0`](https://github.com/PavelSapegin/syscall-ai-detector/releases/tag/v1.0.0)) и распакуйте его в корень репозитория (датасет трасс доступен на Hugging Face: [`<HF_DATASET_URL>`](<HF_DATASET_URL>)).
+Веса моделей в `out/models/` не хранятся в Git: перед запуском скачайте архив `models.zip` из GitHub Releases ([`v1.0.0`](https://github.com/PavelSapegin/syscall-ai-detector/releases/tag/v1.0.0)) и распакуйте его в корень репозитория (датасет трасс доступен на Hugging Face: [`Bober227/syscall-ai-detector`](https://huggingface.co/datasets/Bober227/syscall-ai-detector)).
 
 Локальный запуск в `--mock-mode` (работает на Windows, macOS и Linux без драйвера ETW):
 
