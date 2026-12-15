@@ -62,8 +62,8 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
         high_err: list[float] = []
         colors: list[str] = []
         for label, stats, color in (
-            ("Baseline", base_d, "#4C72B0"),
-            ("Active (Детектор)", over_d, "#DD8452"),
+            ("Без детектора", base_d, "#4C72B0"),
+            ("С детектором", over_d, "#DD8452"),
         ):
             p50 = stats.get("p50")
             if p50 is not None:
@@ -136,14 +136,14 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
     active_proc = scen_proc if scen_proc.get("available") else macro_proc
     has_active_proc = bool(active_proc.get("available"))
 
-    groups = ["Idle"]
+    groups = ["Простой"]
     mon_cpu_vals = [float(mon_idle_cpu)]
     orch_cpu_vals = [float(orch_idle_cpu)]
     mon_ram_vals = [float(mon_idle_ram)]
     orch_ram_vals = [float(orch_idle_ram)]
 
     if has_active_proc:
-        groups.append("Active")
+        groups.append("Нагрузка")
         mon_cpu_vals.append(
             float((active_proc.get("monitor_cpu_pct_norm") or {}).get("mean") or 0.0)
         )
@@ -168,7 +168,7 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
         gx + width / 2,
         orch_cpu_vals,
         width,
-        label="Orchestrator (python)",
+        label="Оркестратор (python)",
         color="#4C72B0",
     )
     max_cpu = max([*mon_cpu_vals, *orch_cpu_vals], default=0.0)
@@ -190,7 +190,7 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
         )
     ax_cpu.set_xticks(gx)
     ax_cpu.set_xticklabels(groups)
-    ax_cpu.set_ylabel("CPU (% norm, mean)")
+    ax_cpu.set_ylabel("Загрузка CPU (средняя, %)")
     ax_cpu.set_title("Потребление CPU детектором")
     ax_cpu.legend(loc="upper left")
 
@@ -201,7 +201,7 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
         gx + width / 2,
         orch_ram_vals,
         width,
-        label="Orchestrator (python)",
+        label="Оркестратор (python)",
         color="#4C72B0",
     )
     max_ram = max([*mon_ram_vals, *orch_ram_vals], default=0.0)
@@ -227,7 +227,7 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
     ax_ram.set_title("Потребление RAM детектором")
     ax_ram.legend(loc="upper left")
 
-    fig.suptitle("Системные накладные расходы (Baseline vs Overhead)", y=1.03)
+    fig.suptitle("Системные накладные расходы (без детектора и с детектором)", y=1.03)
     fig.tight_layout()
     _save_fig(fig, out_path)
     return True
@@ -241,7 +241,7 @@ def generate_latency_chart(summary: dict[str, Any], out_path: Path) -> bool:
         return False
 
     _configure_style()
-    fig, ax = plt.subplots(figsize=(10.5, 4.8))
+    fig, ax = plt.subplots(figsize=(11.0, 4.8))
 
     def _stat(key: str, stat: str) -> float:
         val = (lb.get(key) or {}).get(stat)
@@ -254,11 +254,11 @@ def generate_latency_chart(summary: dict[str, Any], out_path: Path) -> bool:
     )
 
     rows = [
-        ("Scheduling Jitter", "scheduling_jitter_ms"),
-        ("Response (taskkill)", "kill_ms"),
-        ("Feature Extraction", "features_ms"),
-        ("Tree Hunt", "hunt_ms"),
-        ("XGBoost Inference", "inference_ms"),
+        ("Ожидание тика планировщика", "scheduling_jitter_ms"),
+        ("Завершение процесса (taskkill)", "kill_ms"),
+        ("Извлечение признаков", "features_ms"),
+        ("Сбор дерева процессов", "hunt_ms"),  # noqa: RUF001
+        ("Инференс XGBoost", "inference_ms"),
         ("Итого (от рубежа до завершения)", total_key),
     ]
 
@@ -347,7 +347,7 @@ def generate_ram_stability_chart(summary: dict[str, Any], out_path: Path) -> boo
 
     if orch_pts:
         tx, ty = zip(*orch_pts, strict=True)
-        ax.plot(tx, ty, label="Orchestrator (python.exe)", color="#4C72B0", lw=1.8)
+        ax.plot(tx, ty, label="Оркестратор (python.exe)", color="#4C72B0", lw=1.8)
         if len(tx) >= 2 and (max(tx) - min(tx)) > 1e-9:
             slope, intercept = np.polyfit(tx, ty, 1)
             ax.plot(
@@ -356,7 +356,7 @@ def generate_ram_stability_chart(summary: dict[str, Any], out_path: Path) -> boo
                 "--",
                 color="#4C72B0",
                 alpha=0.6,
-                label=f"Тренд Orchestrator ({slope:+.2f} МБ/мин)",
+                label=f"Тренд оркестратора ({slope:+.2f} МБ/мин)",
             )
 
     if mon_pts:
@@ -370,16 +370,16 @@ def generate_ram_stability_chart(summary: dict[str, Any], out_path: Path) -> boo
                 "--",
                 color="#55A868",
                 alpha=0.6,
-                label=f"Тренд Monitor ({slope:+.2f} МБ/мин)",
+                label=f"Тренд SyscallMonitor ({slope:+.2f} МБ/мин)",
             )
 
     orch_delta = (ram.get("orchestrator") or {}).get("delta_mb")
     mon_delta = (ram.get("monitor") or {}).get("delta_mb")
     notes: list[str] = []
     if orch_delta is not None:
-        notes.append(f"ΔRAM Orchestrator: {orch_delta:+.2f} МБ")
+        notes.append(f"ΔRAM оркестратора: {orch_delta:+.2f} МБ")
     if mon_delta is not None:
-        notes.append(f"ΔRAM Monitor: {mon_delta:+.2f} МБ")
+        notes.append(f"ΔRAM SyscallMonitor: {mon_delta:+.2f} МБ")
     if notes:
         ax.text(
             0.02,
@@ -394,7 +394,7 @@ def generate_ram_stability_chart(summary: dict[str, Any], out_path: Path) -> boo
 
     ax.set_xlabel("Время от старта фазы сценариев, мин")
     ax.set_ylabel("RAM RSS, МБ")
-    ax.set_title("Стабильность потребления памяти (ProcessRegistry & SyscallMonitor)")
+    ax.set_title("Стабильность потребления памяти (оркестратор и SyscallMonitor)")
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=2)
     fig.tight_layout()
     _save_fig(fig, out_path)
@@ -460,11 +460,11 @@ def generate_scenarios_chart(summary: dict[str, Any], out_path: Path) -> bool:
         ax_ttn.set_yticks(y_pos)
         ax_ttn.set_yticklabels([str(s.get("scenario_id")) for s in malware_items])
         ax_ttn.invert_yaxis()
-        ax_ttn.set_xlabel("Время нейтрализации (external_ttn_sec), с")
-        ax_ttn.set_title("Время нейтрализации угроз (S1-S6)", pad=18)
+        ax_ttn.set_xlabel("Время нейтрализации, с")
+        ax_ttn.set_title("Время нейтрализации угроз (S1–S6)", pad=18)  # noqa: RUF001
         ax_ttn.legend(loc="lower right")
     else:
-        ax_ttn.set_title("Нет malware-сценариев")
+        ax_ttn.set_title("Нет сценариев атак")
         ax_ttn.axis("off")
 
     # Panel B: S4 Damage Containment
@@ -511,10 +511,10 @@ def generate_scenarios_chart(summary: dict[str, Any], out_path: Path) -> bool:
         ax_s4.set_xticklabels(run_labels)
         ax_s4.set_ylim(0, 118)
         ax_s4.set_ylabel("Доля файлов, %")
-        ax_s4.set_title("S4 Ransomware: Damage Containment")
+        ax_s4.set_title("S4 (шифровальщик): сдерживание ущерба")
         ax_s4.legend(loc="upper center", ncol=2)
     else:
-        ax_s4.set_title("S4 Ransomware: нет данных")
+        ax_s4.set_title("S4 (шифровальщик): нет данных")
         ax_s4.axis("off")
 
     fig.tight_layout()
