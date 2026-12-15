@@ -1,12 +1,147 @@
 # Syscall AI Detector
 
-Система раннего обнаружения вредоносных процессов в Windows по событиям ядра ETW (Event Tracing for Windows). Детектор состоит из коллектора на C# (.NET) и Python-оркестратора, который оценивает дерево каждого нового процесса каскадом расширяющихся префиксных окон `[0, 5s] → [0, 10s] → [0, 30s]` с помощью моделей XGBoost и завершает подтверждённые угрозы через `taskkill`.
+Система раннего обнаружения вредоносных процессов в Windows по событиям ядра ETW (Event Tracing for Windows). Состоит из C#-коллектора `SyscallMonitor.exe` и Python-оркестратора, который читает поток событий из `stdout`-пайпа, оценивает дерево каждого нового процесса каскадом окон `[0, 5s] → [0, 10s] → [0, 30s]` моделями XGBoost и завершает подтверждённые угрозы.
+
+## Быстрый старт
+
+Веса моделей в `out/models/` не хранятся в Git: перед запуском скачайте архив `models.zip` из GitHub Releases ([`<GITHUB_RELEASE_URL>`](<GITHUB_RELEASE_URL>)) и распакуйте его в корень репозитория (датасет трасс доступен на Hugging Face: [`<HF_DATASET_URL>`](<HF_DATASET_URL>)).
+
+Локальный запуск в `--mock-mode` (работает на Windows, macOS и Linux без драйвера ETW):
+
+```bash
+# 1. Установить зависимости
+pip install -r requirements.txt
+
+# 2. Запустить оркестратор на встроенном эмуляторе дроппера (остановить через Ctrl+C спустя ~10 с)
+python3 src/run_orchestrator.py --mock-mode --bypass-admin-check --horizons 5 10 30
+
+# 3. Проверить журнал решений
+cat out/audit.jsonl
+```
+
+Подробнее о флагах и боевом запуске в Windows — в разделах [Использование](#использование) и [Конфигурация](#конфигурация).
+
+## Установка и сборка
+
+Требования: **Python 3.10+**, **.NET SDK 8.0** (или **6.0** для Windows 7). Онлайн-сбор ETW и завершение процессов работают на Windows 7 SP1 / 10 / 11 с правами Администратора; обучение моделей, тесты и `--mock-mode` работают на Windows, macOS и Linux.
+
+### Python-окружение
+
+```bash
+git clone https://github.com/PavelSapegin/syscall-ai-detector.git
+cd syscall-ai-detector
+
+python3 -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+### Сборка `SyscallMonitor.exe`
+
+Для Windows 10/11 (.NET 8.0):
+
+```powershell
+cd SyscallMonitor
+dotnet build -c Release
+cd ..
+# Результат: SyscallMonitor\bin\Release\net8.0\SyscallMonitor.exe
+```
+
+Автономный бинарник для Windows 7 SP1 (.NET 6.0, self-contained):
+
+```powershell
+cd SyscallMonitor
+dotnet publish -c Release -f net6.0 -r win-x64 --self-contained -p:PublishSingleFile=true
+cd ..
+# Результат: SyscallMonitor\bin\Release\net6.0\win-x64\publish\SyscallMonitor.exe
+```
+
+## Использование
+
+### Онлайн-детектор (Windows, от имени Администратора)
+
+```powershell
+python src\run_orchestrator.py `
+  --monitor-cmd "SyscallMonitor\bin\Release\net8.0\SyscallMonitor.exe" `
+  --horizons 5 10 30
+```
+
+Оркестратор запускает `SyscallMonitor.exe` с `--stdout` и `--exclude-pid`, читает JSONL-события из пайпа, отслеживает деревья процессов с шагом `0.2 с` и пишет вердикты в `out/audit.jsonl`.
+
+### Локальная отладка и воспроизведение трасс
+
+```bash
+# Встроенный эмулятор дроппера
+python3 src/run_orchestrator.py --mock-mode --bypass-admin-check --horizons 5 10 30
+
+# Воспроизведение записанной трассы
+python3 src/run_orchestrator.py --mock-mode --bypass-admin-check \
+  --mock-trace data/collected_traces/valid/valid_py_sqlite_01.jsonl
+```
+
+### Сбор трасс и обучение моделей
+
+Ручной сбор сырых событий в `traces.jsonl` (Windows, от имени Администратора):
+
+```powershell
+SyscallMonitor\bin\Release\net8.0\SyscallMonitor.exe --output=traces.jsonl
+```
+
+Для автоматизированного сбора обучающих трасс на изолированной Windows VM используются скрипты в `scripts/data_collection/` (`build_native_sims.py`, `collect_valid.py`, `collect_malware.py`).
+
+Построение табличного датасета (`out/features.parquet`, `out/features_network.parquet`, `out/report.md`) для горизонтов `2`, `5`, `10` и `30` секунд:
+
+```bash
+python3 src/build_dataset.py --traces-root data/collected_traces --output-dir out
+```
+
+Обучение моделей XGBoost (50 итераций Optuna по `pr_auc`, калибровка порога $T^*_{edr}$ с `--max-fpr 0.01`):
+
+```bash
+for h in 5 10 30; do
+  python3 src/train.py --horizon "$h" --metric pr_auc --n-trials 50 --max-fpr 0.01
+done
+```
+
+## Конфигурация
+
+### Флаги `src/run_orchestrator.py`
+
+| Флаг | По умолчанию | Описание |
+|---|---|---|
+| `--horizons` | `5.0 10.0 30.0` | Горизонты каскада в секундах |
+| `--horizon` | — | Одиночный горизонт (переопределяет `--horizons`) |
+| `--threshold` | из `metrics_horizon_{H}s.json` | Порог срабатывания (по умолчанию $T^*_{edr}$) |
+| `--monitor-cmd` | автопоиск | Путь к `SyscallMonitor.exe` |
+| `--timer-interval` | `0.2` | Шаг проверки планировщика `HorizonScheduler` в секундах |
+| `--process-ttl` | `300.0` | TTL хранения записей о процессах в секундах |
+| `--dump-traces` | — | Опциональный дамп потока из пайпа в JSONL-файл |
+| `--stats-out` | — | Сохранение статистики потока событий (EPS, МБ) |
+| `--audit-log` | `out/audit.jsonl` | Путь к журналу вердиктов и `timings_ms` |
+| `--log-file` | `out/orchestrator.log` | Путь к текстовому логу оркестратора |
+| `--traces-path` | `traces.jsonl` | Путь к трассе (используется в `--mock-mode`) |
+| `--mock-mode` | `false` | Запуск без ETW-драйвера |
+| `--mock-trace` | — | JSONL-файл для воспроизведения в `--mock-mode` |
+| `--mock-speedup` | `1.0` | Ускорение времени при воспроизведении трассы |
+| `--bypass-admin-check` | `false` | Пропустить проверку прав Администратора |
+
+### Флаги `src/train.py`
+
+| Флаг | По умолчанию | Описание |
+|---|---|---|
+| `--data-path` | `out/features.parquet` | Путь к таблице признаков |
+| `--horizon` | `5` | Горизонт обучения (`2`, `5`, `10`, `30`) |
+| `--metric` | `pr_auc` | Целевая метрика Optuna (`roc_auc`, `f1`, `pr_auc`) |
+| `--n-trials` | `50` | Число итераций подбора гиперпараметров |
+| `--n-splits` | `5` | Число фолдов `StratifiedGroupKFold` |
+| `--max-fpr` | `0.02` | Бюджет FPR для калибровки $T^*_{edr}$ |
+| `--output-dir` | `out/models` | Каталог сохранения весов, метрик и эталонных фич |
 
 ## Архитектура
 
 Пайплайн разделён на офлайн-подготовку моделей и онлайн-мониторинг.
 
-### Офлайн: датасет и обучение
+### Офлайн-контур
 
 ```text
 [Сырые ETW-трассы] (data/collected_traces: malware & valid)
@@ -24,11 +159,10 @@
     metrics_horizon_{5,10,30}s.json, reference_features_horizon_{5,10,30}s.json
 ```
 
-`SyscallMonitor.exe` (каталог `SyscallMonitor/`, multi-targeting `net8.0;net6.0`) перехватывает `ProcessStart`, `ProcessStop`, `FileIOCreate`, `FileIOWrite`, `RegistryCreate`, `RegistrySetValue` (с нормализацией `\REGISTRY\MACHINE\` к `HKLM\`) и `TcpIp*`, отфильтровывая собственный PID, переданные `--exclude-pid` и запись в выходной файл. Поддерживаются потоковый вывод в `stdout` (`--stdout`) и запись в JSONL-файл (`--output`). На Windows 7 используется `NT Kernel Logger`, на Windows 8/10/11 открывается сессия `SyscallMonitorSession`.
+- `SyscallMonitor.exe` (multi-targeting `net8.0;net6.0`) перехватывает `ProcessStart`, `ProcessStop`, `FileIOCreate`, `FileIOWrite`, `RegistryCreate`, `RegistrySetValue` (с нормализацией `\REGISTRY\MACHINE\` к `HKLM\`) и `TcpIp*`, отфильтровывая собственный PID, `--exclude-pid` и запись в выходной файл. На Windows 7 используется `NT Kernel Logger`, на Windows 8/10/11 — сессия `SyscallMonitorSession`.
+- `src/features.py` извлекает **80** поведенческих признаков: темп событий (`n_events`, `events_per_sec`, `max_events_1s_bin`, `n_events_le_{1,2,5}s`), граф процессов (`n_pids`, `n_children_spawned`, `max_tree_depth`, `spawn_rate`), LOLBins и утилиты разведки (`n_lolbin_*`, `has_lolbin_*`, `n_lolbin_total`, `n_recon_bins`, `n_unique_recon_bins`), файловые операции (`iosize_*`, доли путей, `n_unique_files_written_userdocs`, доля исполняемых расширений, энтропия имён) и реестр (`n_reg_persistence`, `n_reg_defender_tamper`, доля `HKLM`). Единая обработка пропусков (`NaN` для статистик интервалов и размеров I/O, `0.0` для счётчиков) используется в обучении и онлайн-инференсе.
 
-`src/features.py` вычисляет вектор признаков по событиям процесса и его потомков внутри окна. Чтобы избежать утечек времени старта и артефактов длины трассы, `src/train.py` исключает `t_first_ProcessStart`, `t_first_ProcessStop`, `t_first_FileIOCreate`, `mean_path_depth`, `frac_events_first_half`, `iat_mean`, `iat_std` и `iat_max`, оставляя **80** эталонных признаков: темп событий (`n_events`, `events_per_sec`, `max_events_1s_bin`, `n_events_le_{1,2,5}s`), граф процессов (`n_pids`, `n_children_spawned`, `max_tree_depth`, `spawn_rate`), LOLBins и утилиты разведки (`n_lolbin_*`, `has_lolbin_*`, `n_lolbin_total`, `n_recon_bins`, `n_unique_recon_bins`), файловую активность (`iosize_*`, доли путей, `n_unique_files_written_userdocs`, доля исполняемых расширений, энтропия имён) и реестр (`n_reg_persistence`, `n_reg_defender_tamper`, доля `HKLM`). Политика пропусков (`NaN` для `t_first_*`, `iat_*`, `mean_*`, `iosize_mean`, `iosize_std`, `write_to_create_ratio`; `0.0` для счётчиков) едина между `train.py`, `FeaturesAdapter` и `diagnose_shap.py`.
-
-### Онлайн: каскад и реагирование
+### Онлайн-контур
 
 ```text
              [Windows Kernel (ETW)]
@@ -58,9 +192,9 @@
          [AuditLogger (out/audit.jsonl)]
 ```
 
-Онлайн-контур запускается через `src/run_orchestrator.py`: `supervisor.py` запускает `SyscallMonitor.exe` с `--stdout` и `--exclude-pid` (исключая PID оркестратора) и перезапускает коллектор при падении, `ingestion.py` в боевом режиме читает события напрямую из `stdout`-пайпа без записи `traces.jsonl` на диск (а tail-режим файла `traces.jsonl` с обработкой ротации используется для `--mock-mode`), `registry.py` строит дерево потомков и буферизует out-of-order события (до 50 событий на процесс, TTL 10 с), отбрасывая фоновые процессы без `ProcessStart` и очищая историю после 30 с. `features_adapter.py` выравнивает признаки по `reference_features_horizon_{H}s.json`, `inference.py` сравнивает вероятность с `optimal_threshold_edr`, `response.py` завершает дерево процессов, а `audit.py` пишет вердикты и `timings_ms` в `out/audit.jsonl`.
+`supervisor.py` запускает и перезапускает `SyscallMonitor.exe`, `ingestion.py` читает поток из `stdout`-пайпа (или `traces.jsonl` в `--mock-mode`), `registry.py` строит дерево потомков и очищает историю после 30 с, `features_adapter.py` выравнивает вектор по `reference_features_horizon_{H}s.json`, `inference.py` сравнивает вероятность с `optimal_threshold_edr`, `response.py` завершает дерево процессов, а `audit.py` записывает результат и `timings_ms` в `out/audit.jsonl`.
 
-## Структура репозитория
+### Структура репозитория
 
 ```text
 syscall-ai-detector/
@@ -91,94 +225,10 @@ syscall-ai-detector/
 └── requirements.txt
 ```
 
-## Установка и сборка
-
-Требования: Python 3.10+, .NET SDK 8.0 (или 6.0 для Windows 7). Для онлайн-сбора ETW и блокировки процессов нужна Windows 7 SP1 / 10 / 11 с правами Администратора; разработка, обучение и `mock-mode` работают на Windows, macOS и Linux.
+## Тестирование и качество кода
 
 ```bash
-git clone https://github.com/PavelSapegin/syscall-ai-detector.git
-cd syscall-ai-detector
-
-python3 -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-```
-
-Сборка `SyscallMonitor.exe` для Windows 10/11 (.NET 8.0):
-
-```powershell
-cd SyscallMonitor
-dotnet build -c Release
-cd ..
-# Результат: SyscallMonitor\bin\Release\net8.0\SyscallMonitor.exe
-```
-
-Автономный бинарник для Windows 7 SP1 (.NET 6.0, self-contained):
-
-```powershell
-cd SyscallMonitor
-dotnet publish -c Release -f net6.0 -r win-x64 --self-contained -p:PublishSingleFile=true
-cd ..
-# Результат: SyscallMonitor\bin\Release\net6.0\win-x64\publish\SyscallMonitor.exe
-```
-
-## Использование
-
-### Сбор трасс и подготовка датасета
-
-Ручной сбор в `traces.jsonl` (от имени Администратора):
-
-```powershell
-SyscallMonitor\bin\Release\net8.0\SyscallMonitor.exe --output=traces.jsonl
-```
-
-Для воспроизводимого сбора обучающих трасс на изолированной Windows VM используются скрипты из `scripts/data_collection/` (`build_native_sims.py`, `collect_valid.py`, `collect_malware.py`). Построение табличного датасета из `data/collected_traces/`:
-
-```bash
-python3 src/build_dataset.py --traces-root data/collected_traces --output-dir out
-```
-
-Скрипт записывает `out/features.parquet`, `out/features_network.parquet` и `out/report.md` для горизонтов `2`, `5`, `10` и `30` секунд.
-
-### Обучение моделей
-
-Оптимизация `pr_auc` (50 итераций Optuna) и калибровка порога $T^*_{edr}$ с ограничением `--max-fpr 0.01`:
-
-```bash
-for h in 5 10 30; do
-  python3 src/train.py --horizon "$h" --metric pr_auc --n-trials 50 --max-fpr 0.01
-done
-```
-
-Основные флаги `src/train.py`: `--data-path` (`out/features.parquet`), `--horizon` (`{2,5,10,30}`), `--n-trials`, `--n-splits` (`5`), `--metric` (`{roc_auc,f1,pr_auc}`, по умолчанию `pr_auc`), `--max-fpr` (по умолчанию `0.02`), `--output-dir` (`out/models`).
-
-### Запуск онлайн-оркестратора
-
-Боевой запуск на Windows от имени Администратора:
-
-```powershell
-python src\run_orchestrator.py `
-  --monitor-cmd "SyscallMonitor\bin\Release\net8.0\SyscallMonitor.exe" `
-  --horizons 5 10 30
-```
-
-Локальная отладка на macOS/Linux без драйвера ETW:
-
-```bash
-# Встроенный эмулятор дроппера
-python3 src/run_orchestrator.py --mock-mode --bypass-admin-check --horizons 5 10 30
-
-# Воспроизведение записанной трассы
-python3 src/run_orchestrator.py --mock-mode --bypass-admin-check \
-  --mock-trace data/collected_traces/valid/valid_py_sqlite_01.jsonl
-```
-
-Основные флаги `src/run_orchestrator.py`: `--horizons` (`5.0 10.0 30.0`), `--horizon`, `--threshold` (по умолчанию берётся $T^*_{edr}$ из `metrics_horizon_{H}s.json`), `--traces-path` (`traces.jsonl`, для `--mock-mode`), `--dump-traces` (опциональный дамп потока из пайпа в JSONL), `--stats-out` (сохранение статистики потока), `--monitor-cmd`, `--audit-log` (`out/audit.jsonl`), `--log-file` (`out/orchestrator.log`), `--timer-interval` (`0.2`), `--bypass-admin-check`, `--mock-mode`, `--mock-trace`, `--mock-speedup` (`1.0`), `--process-ttl` (`300.0`).
-
-## Тестирование и проверки
-
-```bash
-# Полный прогон тестов
+# Полный прогон тестов (при отсутствии весов в out/models создаются синтетические фикстуры)
 pytest
 
 # Покрытие оркестратора
@@ -190,11 +240,9 @@ ruff format --check src tests benchmarks scripts/data_collection
 mypy src tests benchmarks scripts/data_collection
 ```
 
-При отсутствии обученных весов в репозитории фикстуры в `tests/conftest.py` создают синтетические артефакты для прогона тестов в CI.
-
 ## Офлайн-бенчмарки
 
-### Микро-бенчмарки узлов конвейера (pytest-benchmark)
+### Микро-бенчмарки узлов конвейера (`pytest-benchmark`)
 
 ```bash
 pytest tests/test_benchmark.py --benchmark-columns=min,mean,stddev,median,max,ops --benchmark-sort=mean
@@ -228,26 +276,23 @@ python3 src/benchmark.py --traces traces.jsonl --max-events-per-trace 100000
 | `10s` | `330` (`263` / `67`) | `0.7621` | `0.9690` | `0.9375` | `0.9556` | `0.6418` | `0.7679` | `261 / 2 / 24 / 43` |
 | `30s` | `301` (`234` / `67`) | `0.8208` | `0.9743` | `0.9454` | `0.9583` | `0.6866` | `0.8000` | `232 / 2 / 21 / 46` |
 
-## Системный бенчмарк-стенд (Live Windows 11)
+## Системные бенчмарки
 
-Стенд (`benchmarks/run_benchmark.py`) прогоняет детектор в реальной Windows 11 с `SyscallMonitor.exe` через три фазы (`baseline`, `overhead`, `scenarios`) и пишет артефакты в `out/benchmarks/run_YYYYMMDD_HHMMSS/`:
-- `baseline`: замер покоя (`60s`) и эталонной нагрузки `MacroWorkload` без детектора;
-- `overhead`: аналогичные замеры при активном `Orchestrator` + `SyscallMonitor.exe`;
-- `scenarios`: прогон имитационных сценариев `S1–S7`, `B1–B2` с профилированием `ResourceProfiler` (`0.5s`) и фиксацией `timings_ms` в `audit.jsonl`.
+`benchmarks/run_benchmark.py` проверяет работу детектора в боевом режиме вместе с `SyscallMonitor.exe` через три фазы: `baseline` (простой 60 с и эталонная нагрузка `MacroWorkload` без детектора), `overhead` (те же замеры при включённом детекторе) и `scenarios` (имитации атак `S1–S7` и легитимные нагрузки `B1–B2` с замером времени реакции и ресурсов).
 
-Все сценарии работают в песочнице (`C:\BenchSandbox`), используют инертные заглушки, префикс `SyscallBench_` в реестре и loopback-запросы:
+Сценарии безопасны: они выполняются в изолированной папке (`C:\BenchSandbox`), используют файлы-пустышки, тестовые ключи реестра с префиксом `SyscallBench_` и локальный HTTP-трафик.
 
-| ID | Категория | Ожид. рубеж | MITRE ATT&CK | Поведение |
+| ID | Категория | Ожид. рубеж | MITRE ATT&CK | Описание |
 |---|---|---:|---|---|
-| `S1_dropper_persistence` | malware | `5s` | `T1059.001`, `T1059.003`, `T1105`, `T1547.001` | Файлы-пустышки, запуск штатных утилит, локальная загрузка и тестовый ключ Run |
-| `S2_delayed_evasion_10s` | malware | `10s` | `T1497.003`, `T1059.001`, `T1059.003`, `T1547.001` | Пауза 6.5 с перед активной фазой и записью ключа Run |
-| `S3_delayed_evasion_30s` | malware | `30s` | `T1497.003`, `T1059.001`, `T1105`, `T1547.001` | Пауза 13 с перед активной фазой, файлами-пустышками и записью ключа Run |
-| `S4_ransomware_sim` | malware | `5s` | `T1486`, `T1059.001` | Обратимое XOR-шифрование и переименование 500 decoy-файлов |
-| `S5_tampering_recon` | malware | `5s` | `T1562.001`, `T1082`, `T1057`, `T1087.001` | Тестовая запись в HKCU-ветку политики Defender (`tamper_defender_policy_hkcu`), чтение настроек и 5 разведывательных команд (`whoami`, `tasklist`, `systeminfo`, `net user`, `ipconfig`) |
-| `S6_orphan_tree` | malware | `5s` | `T1059.003`, `T1059.001`, `T1547.001` | Корень завершается раньше дочернего процесса, продолжающего активность |
-| `S7_slow_and_low_boundary` | boundary | — | `T1497.003` | Ожидание 34 с перед активной фазой (за пределами окна `30s`) |
-| `B1_benign_archive_build` | benign | — | — | Создание и распаковка архива, копирование текстовых файлов |
-| `B2_benign_python_workload` | benign | — | — | Локальная нагрузка JSON/CSV, дочерние процессы и loopback HTTP |
+| `S1_dropper_persistence` | malware | `5s` | `T1059.001`, `T1059.003`, `T1105`, `T1547.001` | Типичный дроппер: запускает `cmd`/`PowerShell`, скачивает заглушку по localhost, прописывает тестовый ключ автозагрузки `Run` и пытается сбросить файлы на диск |
+| `S2_delayed_evasion_10s` | malware | `10s` | `T1497.003`, `T1059.001`, `T1059.003`, `T1547.001` | Обход первого окна: ждёт 6.5 с без активности, затем запускает оболочки, сбрасывает 8 файлов-пустышек и создаёт ключ `Run` |
+| `S3_delayed_evasion_30s` | malware | `30s` | `T1497.003`, `T1059.001`, `T1105`, `T1547.001` | Обход окон `5s` и `10s`: ждёт 13 с, после чего запускает `PowerShell`, сбрасывает 24 файла и создаёт ключ `Run` |
+| `S4_ransomware_sim` | malware | `5s` | `T1486`, `T1059.001` | Шифровальщик: через `PowerShell` поочерёдно XOR-шифрует и переименовывает 500 тестовых файлов (проверяет, сколько файлов детектор успеет спасти) |
+| `S5_tampering_recon` | malware | `5s` | `T1562.001`, `T1082`, `T1057`, `T1087.001` | Безфайловая разведка: создаёт тестовый ключ в HKCU-ветке политики Defender и напрямую запускает 5 утилит (`whoami`, `tasklist`, `systeminfo`, `net user`, `ipconfig`) без `cmd`/`PowerShell` |
+| `S6_orphan_tree` | malware | `5s` | `T1059.003`, `T1059.001`, `T1547.001` | Осиротевшее дерево: родительский процесс порождает дочерний (с дропом и ключом `Run`) и сразу завершается; проверяет, что детектор не теряет потомков |
+| `S7_slow_and_low_boundary` | boundary | — | `T1497.003` | Граничный тест: спит 34 с (дольше максимального окна `30s`), после чего начинает активность; ожидаемо проходит мимо детектора |
+| `B1_benign_archive_build` | benign | — | — | Проверка на ложные тревоги под тяжёлым I/O: упаковка, распаковка и копирование 27 000 обычных текстовых файлов |
+| `B2_benign_python_workload` | benign | — | — | Проверка на ложные тревоги на рабочих скриптах: обработка JSON/CSV, запуск дочерних Python-процессов и локальные HTTP-запросы |
 
 ### Команды запуска и анализа
 
@@ -268,6 +313,7 @@ python -m benchmarks.run_scenario --scenario S4_ransomware_sim --sandbox-dir C:\
 python3 -m benchmarks.generate_report out/benchmarks/run_20261212_235508
 
 # Глобальная сводка важности признаков и TreeSHAP-разбор конкретного PID
+# (для разбора трасс бенчмарк нужно предварительно запустить с флагом --keep-traces)
 python3 benchmarks/diagnose_shap.py --models-dir out/models
 python3 benchmarks/diagnose_shap.py \
   --models-dir out/models \
@@ -275,27 +321,28 @@ python3 benchmarks/diagnose_shap.py \
   --pid 5492 --horizon 10 --include-descendants
 ```
 
-### Результаты live-бенчмарка run_20261212_235508 (--timer-interval 0.2)
+### Результаты замеров (Windows 11)
 
-Стенд: `Windows-11-10.0.26200-SP0`, 6 CPU (6 логических / 6 физических), 8173 МБ RAM, Python 3.14.7, 5 зачётных повторов + 1 прогревочный, пороги $T^*_{edr}$: `5s = 0.6459`, `10s = 0.7621`, `30s = 0.8208`.
+Замеры выполнены на Windows 11 (VM: 6 vCPU, 8 ГБ RAM, Python 3.14.7) — по 5 зачётных повторов на сценарий плюс 1 прогревочный, с калиброванными порогами `5s = 0.6459`, `10s = 0.7621`, `30s = 0.8208` и шагом планировщика `0.2 с`.
 
-- Детекция `S1–S6`: `25/30` (`83.3%`). Сценарии `S1`, `S2`, `S3`, `S4`, `S6` перехвачены в `5/5` (`100%`) строго на целевых горизонтах (`5s`/`10s`/`30s`). Сценарий `S5_tampering_recon` дал `0/5`: при безфайловой разведке без `cmd`/`PowerShell` скор на `10s` держится чуть ниже порога (`~0.751` против `0.7621`), так как текущая версия сенсора не снимает чтение реестра и аргументы командной строки.
-- Ложные срабатывания: `0%` FP на `B1`/`B2` (`0/10`) и `0/3` под эталонной нагрузкой в `overhead/audit.jsonl`.
-- Зачистка деревьев и границы: `100%` чистота дерева на всех сценариях; граничный `S7_slow_and_low_boundary` (`sleep = 34 с`) дал `5/5` ожидаемых пропусков за пределами окна `30s`.
-- Предотвращение ущерба: `S1_dropper_persistence` остановлен до записи файлов (`0` сброшенных файлов, `stages_completed = 3`, `TTN p50 = 5.18 с`); в `S4_ransomware_sim` спасено `56.8%` файлов (`284 / 500`, `TTN p50 = 5.31 с`).
-- Разбивка задержек (`25` зачётных детекций, `p50 / p95`): `Scheduling Jitter` `89.20 / 196.52 мс`, `Tree Hunt` `19.35 / 26.76 мс`, `Feature Extraction` `25.71 / 33.32 мс`, `XGBoost Inference` `0.59 / 0.79 мс`, `Response Kill` `51.92 / 69.85 мс`, `Total Eval Internal` `102.58 / 131.46 мс`, задержка сверх рубежа `225.8 / 332.8 мс` (внешний хвост реакции `36.9 / 51.8 мс`).
-- Оверхед: в `Idle` системный `Δ CPU = +1.30%`, `Disk Write = 0.00 МБ/с`, `Δ RAM = +249.69 МБ`; `MacroWorkload` (`N = 5`): `14.941 с → 15.512 с` (`+3.82%` p50 / `+3.75%` mean) при потоке `3533.5 EPS` (`41.24 МБ/мин`).
-- Ресурсы процессов: `SyscallMonitor.exe` — в среднем `0.11%` CPU в `Idle` и `0.22%` в `Active` (`RAM p50 = 42.7 МБ` / `50.1 МБ`, пик `75.6 МБ`, `Δ = +1.94 МБ`); `Orchestrator (python)` — `0.08%` CPU в `Idle` и `1.88%` в `Active` (`RAM p50 = 165.4 МБ` / `172.5 МБ`, пик `246.5 МБ`, тренд `+4.78 МБ/мин`).
+- **Перехват угроз:** 5 из 6 атакующих сценариев (`S1`, `S2`, `S3`, `S4`, `S6`) блокируются в 100% запусков (`25/25`) строго на своих рубежах и с полной зачисткой всех дочерних процессов.
+- **Ограничения и границы:** безфайловая разведка `S5` дала `0/5` — без `cmd`/`PowerShell` вероятность на `10s` держится в районе `0.751` (чуть ниже порога `0.7621`), так как сенсор не собирает чтение реестра и аргументы командной строки. Граничный `S7` (задержка 34 с) ожидаемо прошёл все 5 раз за пределами 30-секундного каскада.
+- **Ложные срабатывания:** `0%` на обеих легитимных нагрузках (`B1`, `B2` — `0/10`) и `0` тревог во время эталонной нагрузки `MacroWorkload`.
+- **Сдерживание ущерба:** дроппер `S1` останавливается на `5.2 с` до записи файлов на диск (`0` сброшенных файлов); шифровальщик `S4` блокируется на `5.3 с`, спасая в среднем `56.8%` файлов (`284` из `500`).
+- **Скорость реакции:** полная задержка сверх сработавшего рубежа составляет `~0.23 с` по медиане (`0.33 с` на p95). Из них около `90 мс` уходит на ожидание тика планировщика, `~45 мс` — на сбор дерева и извлечение признаков, меньше `1 мс` — на инференс XGBoost и `~52 мс` — на `taskkill`.
+- **Влияние на систему:** замедление нагрузочного теста `MacroWorkload` составляет `3.8%` при потоке `~3500` событий/с без записи трасс на диск. В простое детектор добавляет около `1.3%` загрузки CPU и `~250 МБ` оперативной памяти (`SyscallMonitor.exe` держится в районе `43–50 МБ`, Python-оркестратор — `165–240 МБ` без утечек).
 
-| Метрика | `--timer-interval 0.5` (`run_20261212_233233`) | `--timer-interval 0.2` (`run_20261212_235508`) |
+### Влияние шага планировщика (0.5 с vs 0.2 с)
+
+| Метрика | Шаг 0.5 с | Шаг 0.2 с (по умолчанию) |
 |---|---|---|
-| `MacroWorkload` замедление (p50 / mean) | `+3.43% / +3.57%` | `+3.82% / +3.75%` |
-| `Scheduling Jitter` (p50 / p95) | `312.50 / 430.03 мс` | `89.20 / 196.52 мс` |
-| Задержка сверх рубежа (p50 / p95) | `457.7 / 556.1 мс` | `225.8 / 332.8 мс` |
-| `S4_ransomware_sim` TTN p50 | `5.47 с` | `5.31 с` |
-| `S4_ransomware_sim` спасено файлов | `55.0% (275/500)` | `56.8% (284/500)` |
+| Замедление `MacroWorkload` (медиана / среднее) | `+3.43% / +3.57%` | `+3.82% / +3.75%` |
+| Ожидание тика планировщика (p50 / p95) | `312.5 / 430.0 мс` | `89.2 / 196.5 мс` |
+| Полная задержка сверх рубежа (p50 / p95) | `457.7 / 556.1 мс` | `225.8 / 332.8 мс` |
+| Время блокировки `S4` (медиана) | `5.47 с` | `5.31 с` |
+| Спасено файлов в `S4` | `55.0% (275/500)` | `56.8% (284/500)` |
 
-Уменьшение шага планировщика до `0.2 с` сокращает медианную задержку сверх рубежа вдвое при разнице в замедлении `MacroWorkload` меньше `0.4 п.п.`.
+Переход на `0.2 с` ускоряет реакцию сверх рубежа вдвое и спасает больше файлов при росте системного оверхеда меньше чем на `0.4 п.п.`.
 
 ![Сравнение накладных расходов](docs/assets/overhead_comparison.png)
 
@@ -304,3 +351,7 @@ python3 benchmarks/diagnose_shap.py \
 ![TTN и сдерживание ущерба по сценариям](docs/assets/scenarios_ttn_and_damage.png)
 
 ![Стабильность памяти в фазе сценариев](docs/assets/ram_stability.png)
+
+## Лицензия
+
+[MIT](LICENSE)
