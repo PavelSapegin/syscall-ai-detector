@@ -84,7 +84,7 @@ def _extract_column(rows: list[dict[str, str]], column: str) -> list[float]:
 
 
 def compute_stats(values: list[float]) -> dict[str, float | int | None]:
-    """Compute min, p50, mean, p95, max for a numeric sequence."""
+    """Compute min, p50, mean, std (ddof=1), p95, max for a numeric sequence."""
     clean = [v for v in values if not (math.isnan(v) or math.isinf(v))]
     if not clean:
         return {
@@ -92,6 +92,7 @@ def compute_stats(values: list[float]) -> dict[str, float | int | None]:
             "min": None,
             "p50": None,
             "mean": None,
+            "std": None,
             "p95": None,
             "max": None,
         }
@@ -101,6 +102,7 @@ def compute_stats(values: list[float]) -> dict[str, float | int | None]:
         "min": float(np.min(arr)),
         "p50": float(np.percentile(arr, 50)),
         "mean": float(np.mean(arr)),
+        "std": float(np.std(arr, ddof=1)) if arr.size >= 2 else None,
         "p95": float(np.percentile(arr, 95)),
         "max": float(np.max(arr)),
     }
@@ -778,6 +780,8 @@ def _analyze_scenarios(
                     "n": ttn_stats["n"],
                     "min": ttn_stats["min"],
                     "p50": ttn_stats["p50"],
+                    "mean": ttn_stats["mean"],
+                    "std": ttn_stats["std"],
                     "max": ttn_stats["max"],
                     "reference_p95": ttn_stats["p95"],
                 },

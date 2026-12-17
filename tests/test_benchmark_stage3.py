@@ -17,7 +17,7 @@ from benchmarks.reporting.markdown_builder import (
     build_markdown_report,
     write_summary_json,
 )
-from benchmarks.reporting.metrics import analyze_run
+from benchmarks.reporting.metrics import analyze_run, compute_stats
 
 
 def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -680,3 +680,88 @@ def test_partial_tree_containment_and_zero_overhead_audit(tmp_path: Path) -> Non
     )
     md2 = report_path2.read_text(encoding="utf-8")
     assert "всего оценок=0 (ни один процесс не достиг первого горизонта)" in md2
+
+
+def test_compute_stats_ddof1_and_markdown_std_formatting(tmp_path: Path) -> None:
+    empty_st = compute_stats([])
+    assert empty_st["n"] == 0
+    assert empty_st["std"] is None
+
+    single_st = compute_stats([10.0])
+    assert single_st["n"] == 1
+    assert single_st["std"] is None
+
+    multi_st = compute_stats([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0])
+    assert multi_st["n"] == 8
+    assert multi_st["mean"] == pytest.approx(5.0)
+    # Sample std (ddof=1) = sqrt(32 / 7) ~= 2.1380899
+    assert multi_st["std"] == pytest.approx(
+        float(np.std([2, 4, 4, 4, 5, 5, 7, 9], ddof=1))
+    )
+
+    summary: dict[str, Any] = {
+        "run_name": "run_test",
+        "warmups_discarded": {"total": 0},
+        "env_info": {},
+        "thresholds": {},
+        "system_overhead": {
+            "available": True,
+            "idle": {"available": False},
+            "macro_workload": {
+                "available": True,
+                "baseline_durations": compute_stats([15.0, 15.2]),
+                "overhead_durations": compute_stats([15.5, 15.7]),
+                "slowdown_p50_pct": 3.3,
+                "slowdown_mean_pct": 3.3,
+            },
+            "audit": {"available": False},
+        },
+        "scenarios": {
+            "available": True,
+            "latency_breakdown": {
+                "available": True,
+                "n_detections": 2,
+                "scheduling_jitter_ms": compute_stats([80.0, 100.0]),
+                "hunt_ms": compute_stats([18.0, 20.0]),
+                "features_ms": compute_stats([24.0, 26.0]),
+                "inference_ms": compute_stats([0.5, 0.7]),
+                "kill_ms": compute_stats([50.0, 54.0]),
+                "total_eval_ms": compute_stats([92.5, 100.7]),
+                "external_ttn_sec": compute_stats([5.2, 10.2]),
+                "overhead_over_horizon_ms": compute_stats([210.0, 230.0]),
+                "external_kill_tail_ms": compute_stats([30.0, 40.0]),
+            },
+            "scenarios": [
+                {
+                    "scenario_id": "S4_ransomware_sim",
+                    "category": "malware",
+                    "mitre_techniques": ["T1486"],
+                    "expected_horizon": 5.0,
+                    "horizon_distribution": {"5s": 2},
+                    "total_runs": 2,
+                    "blocked_runs": 2,
+                    "rate_pct": 100.0,
+                    "ttn_sec": compute_stats([5.2, 5.4]),
+                    "clean_tree_runs": 2,
+                    "clean_tree_pct": 100.0,
+                    "impact_metrics": {
+                        "saved_ratio_pct": compute_stats([56.0, 58.0]),
+                        "files_encrypted": compute_stats([220.0, 210.0]),
+                        "files_saved": compute_stats([280.0, 290.0]),
+                    },
+                }
+            ],
+        },
+        "anomalies": [],
+    }
+    report_path = build_markdown_report(summary, {}, tmp_path / "report.md")
+    md = report_path.read_text(encoding="utf-8")
+    assert (
+        "| Фаза | N | Min | Медиана (p50) | Среднее | СКО (std) | Max | Замедление |"
+        in md
+    )
+    assert "| Этап | p50 (медиана) | p95 | Mean | СКО (std) | Max |" in md
+    assert "| External TTN (с) | 7.700 | 9.950 | 7.700 | — | 10.200 |" in md
+    assert "TTN mean ± std (с)" in md
+    assert "5.30 ± 0.14" in md
+    assert "saved=57.0 ± 1.4%" in md

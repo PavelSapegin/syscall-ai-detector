@@ -35,13 +35,16 @@ def _format_impact(scenario: dict[str, Any]) -> str:
     if not imp:
         return "—"
     if sid == "S4_ransomware_sim":
-        saved_ratio = (imp.get("saved_ratio_pct") or {}).get("p50")
+        sr = imp.get("saved_ratio_pct") or {}
+        saved_mean = sr.get("mean") if sr.get("mean") is not None else sr.get("p50")
+        saved_std = sr.get("std")
         enc = (imp.get("files_encrypted") or {}).get("p50")
         saved = (imp.get("files_saved") or {}).get("p50")
-        return (
-            f"saved={_fmt_num(saved_ratio, 1, '%')} "
-            f"(enc={_fmt_num(enc, 0)}, saved={_fmt_num(saved, 0)})"
-        )
+        if saved_mean is not None and saved_std is not None:
+            saved_str = f"saved={_fmt_num(saved_mean, 1)} ± {_fmt_num(saved_std, 1)}%"
+        else:
+            saved_str = f"saved={_fmt_num(saved_mean, 1, '%')}"
+        return f"{saved_str} (enc={_fmt_num(enc, 0)}, saved={_fmt_num(saved, 0)})"
     parts: list[str] = []
     for key, val in list(imp.items())[:3]:
         if isinstance(val, dict) and "p50" in val and val["p50"] is not None:
@@ -194,14 +197,16 @@ def build_markdown_report(
             lines.append("### Нагрузочное тестирование (MacroWorkload)")
             lines.append("")
             lines.append(
-                "| Фаза | N | Min | Медиана (p50) | Среднее | Max | Замедление |"
+                "| Фаза | N | Min | Медиана (p50) | Среднее | "
+                "СКО (std) | Max | Замедление |"
             )
-            lines.append("|---|---|---|---|---|---|---|")
+            lines.append("|---|---|---|---|---|---|---|---|")
             lines.append(
                 f"| Baseline | {_fmt_int(bd.get('n'))} | "
                 f"{_fmt_num(bd.get('min'), 3, ' с')} | "
                 f"{_fmt_num(bd.get('p50'), 3, ' с')} | "
                 f"{_fmt_num(bd.get('mean'), 3, ' с')} | "
+                f"{_fmt_num(bd.get('std'), 3, ' с')} | "
                 f"{_fmt_num(bd.get('max'), 3, ' с')} | — |"
             )
             lines.append(
@@ -209,6 +214,7 @@ def build_markdown_report(
                 f"{_fmt_num(od.get('min'), 3, ' с')} | "
                 f"{_fmt_num(od.get('p50'), 3, ' с')} | "
                 f"{_fmt_num(od.get('mean'), 3, ' с')} | "
+                f"{_fmt_num(od.get('std'), 3, ' с')} | "
                 f"{_fmt_num(od.get('max'), 3, ' с')} | "
                 f"p50: {_fmt_num(macro.get('slowdown_p50_pct'), 2, '%')} / "
                 f"mean: {_fmt_num(macro.get('slowdown_mean_pct'), 2, '%')} |"
@@ -290,8 +296,8 @@ def build_markdown_report(
             f"Агрегировано по **{lb.get('n_detections', 0)}** зачётным детекциям:"
         )
         lines.append("")
-        lines.append("| Этап | p50 (медиана) | p95 | Mean | Max |")
-        lines.append("|---|---|---|---|---|")
+        lines.append("| Этап | p50 (медиана) | p95 | Mean | СКО (std) | Max |")
+        lines.append("|---|---|---|---|---|---|")
         stage_rows = (
             ("Scheduling Jitter (мс)", "scheduling_jitter_ms", 2),
             ("Tree Hunt (мс)", "hunt_ms", 2),
@@ -305,10 +311,12 @@ def build_markdown_report(
         )
         for title, key, dec in stage_rows:
             st = lb.get(key) or {}
+            std_str = "—" if key == "external_ttn_sec" else _fmt_num(st.get("std"), dec)
             lines.append(
                 f"| {title} | {_fmt_num(st.get('p50'), dec)} | "
                 f"{_fmt_num(st.get('p95'), dec)} | "
                 f"{_fmt_num(st.get('mean'), dec)} | "
+                f"{std_str} | "
                 f"{_fmt_num(st.get('max'), dec)} |"
             )
         lines.append("")
@@ -326,9 +334,10 @@ def build_markdown_report(
     else:
         lines.append(
             "| ID | Категория | MITRE | Ожид. рубеж | Факт. рубежи | "
-            "Результат | TTN min / p50 / max (с) | Чистота дерева | Impact |"
+            "Результат | TTN min / p50 / max (с) | TTN mean ± std (с) | "
+            "Чистота дерева | Impact |"
         )
-        lines.append("|---|---|---|---|---|---|---|---|---|")
+        lines.append("|---|---|---|---|---|---|---|---|---|---|")
         for sc in scenarios_list:
             cat = sc.get("category")
             n_tot = sc.get("total_runs", 0)
@@ -356,6 +365,14 @@ def build_markdown_report(
                 f"{_fmt_num(ttn.get('p50'), 2)} / "
                 f"{_fmt_num(ttn.get('max'), 2)}"
             )
+            if ttn.get("mean") is not None and ttn.get("std") is not None:
+                ttn_mean_std_str = (
+                    f"{_fmt_num(ttn.get('mean'), 2)} ± {_fmt_num(ttn.get('std'), 2)}"
+                )
+            elif ttn.get("mean") is not None:
+                ttn_mean_std_str = _fmt_num(ttn.get("mean"), 2)
+            else:
+                ttn_mean_std_str = "—"
             clean_str = (
                 f"{sc.get('clean_tree_runs', 0)}/{n_tot} "
                 f"({sc.get('clean_tree_pct', 0.0):.0f}%)"
@@ -363,7 +380,8 @@ def build_markdown_report(
             lines.append(
                 f"| `{sc.get('scenario_id')}` | {cat} | {mitre_str} | {exp_str} | "
                 f"{_fmt_horizon_dist(sc.get('horizon_distribution') or {})} | "
-                f"{res_str} | {ttn_str} | {clean_str} | {_format_impact(sc)} |"
+                f"{res_str} | {ttn_str} | {ttn_mean_std_str} | "
+                f"{clean_str} | {_format_impact(sc)} |"
             )
         lines.append("")
         if "scenarios_ttn_and_damage" in charts:
