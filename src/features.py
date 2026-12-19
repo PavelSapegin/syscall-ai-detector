@@ -4,7 +4,6 @@ import math
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable
 from datetime import datetime
-from itertools import pairwise
 from typing import Any
 
 LOL_BINS = {
@@ -147,7 +146,7 @@ def extract_features(
             first_ts = e["_t_seconds"]
 
     times = sorted(e["_t_seconds"] for e in base_events)
-    iats = [t2 - t1 for t1, t2 in pairwise(times)] if len(times) >= 2 else []
+    iats = [times[i + 1] - times[i] for i in range(len(times) - 1)]
     iat_mean = sum(iats) / len(iats) if iats else math.nan
     iat_std = (
         (sum((x - iat_mean) ** 2 for x in iats) / len(iats)) ** 0.5
