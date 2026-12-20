@@ -323,7 +323,7 @@ python3 benchmarks/diagnose_shap.py \
 
 ### Результаты замеров (Windows 11)
 
-Полные таблицы замеров c паспортом стенда вынесены в [docs/benchmarks.md](docs/benchmarks.md).
+Полные таблицы замеров c паспортом стенда вынесены в [docs/benchmarks.md](docs/benchmarks.md), [обзор аналогов и научной литературы](docs/related_work.md) — в `docs/related_work.md`.
 
 Замеры выполнены на Windows 11 (VM: 6 vCPU, 8 ГБ RAM, Python 3.14.7) — по 5 зачётных повторов на сценарий плюс 1 прогревочный, с калиброванными порогами `5s = 0.6459`, `10s = 0.7621`, `30s = 0.8208` и шагом планировщика `0.2 с`.
 
