@@ -100,7 +100,7 @@
       \texttt{Sysmon} + \texttt{Wazuh} & Windows & Драйвер \texttt{Sysmon}, журнал & Правила / оповещения & Частично открытый \\
       \texttt{Cuckoo} / \texttt{CAPE} & Windows & Перехваты в \texttt{ntdll} (DLL) & Изолированный анализ & Открытый \\
       Коммерческие средства (\texttt{Defender}, \texttt{Kaspersky}) & Windows & Драйверы ядра + ETW & ML + облако / блокировка & Закрытый \\
-      \texttt{Falco} / \texttt{Tetragon} & Linux & \texttt{eBPF} / модуль ядра & Политики / блокировка & Открытый \\
+      \texttt{Tetragon} & Linux & \texttt{eBPF} & Политики / блокировка & Открытый \\
       \textbf{Прототип} & \textbf{Windows} & \textbf{Только ETW} & \textbf{ML на узле / блокировка} & \textbf{Открытый} \\
       \hline
     \end{tabular}
@@ -232,6 +232,8 @@
           30~с {\scriptsize(234/67)} & 0,974 & 0,945 & 0,800 & 2 \\
           \hline
         \end{tabular}
+        \\[0.15em]
+        {\scriptsize В скобках: легитимные / вредоносные процессы.}
       \end{center}
 
       \vspace{0.5em}
@@ -362,14 +364,14 @@
 \begin{frame}
   \frametitle{Стабильность потребления памяти}
   \begin{center}
-    \includegraphics[width=0.96\textwidth,height=0.60\textheight,keepaspectratio]{pictures/ram_stability.pdf}
+    \includegraphics[width=0.96\textwidth,height=0.56\textheight,keepaspectratio]{pictures/ram_stability.pdf}
   \end{center}
   \vspace{0.1em}
   \footnotesize
   \begin{itemize}
     \setlength{\itemsep}{2pt}
     \item \texttt{SyscallMonitor} (C\#): $49{,}2 \to 51{,}1$~МБ (пик $75{,}6$~МБ, $\Delta = +1{,}94$~МБ) --- стабильное потребление памяти без утечек.
-    \item Модуль анализа (Python): $170{,}2 \to 239{,}3$~МБ (пик $246{,}5$~МБ, $\Delta = +69{,}17$~МБ) --- разовое выделение памяти под тяжёлую нагрузку \texttt{B1} с выходом на стабильное плато (без монотонного роста).
+    \item Модуль анализа (Python): $170{,}2 \to 239{,}3$~МБ (пик $246{,}5$~МБ, $\Delta = +69{,}17$~МБ) --- разовое выделение памяти под тяжёлую нагрузку (сборка архивов) с выходом на стабильное плато (без монотонного роста).
   \end{itemize}
 \end{frame}
 
