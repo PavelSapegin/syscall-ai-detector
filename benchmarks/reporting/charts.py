@@ -18,19 +18,21 @@ def _configure_style() -> None:
     sns.set_theme(style="whitegrid")
     plt.rcParams.update(
         {
-            "font.size": 10,
-            "axes.titlesize": 11,
-            "axes.labelsize": 10,
-            "xtick.labelsize": 9,
-            "ytick.labelsize": 9,
-            "legend.fontsize": 9,
+            "pdf.fonttype": 42,
+            "font.size": 11.5,
+            "axes.titlesize": 13.5,
+            "axes.labelsize": 11.5,
+            "xtick.labelsize": 10.5,
+            "ytick.labelsize": 10.5,
+            "legend.fontsize": 10.0,
+            "figure.titlesize": 14.5,
         }
     )
 
 
 def _save_fig(fig: plt.Figure, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=180, bbox_inches="tight")
+    fig.savefig(path, dpi=300, bbox_inches="tight", pad_inches=0.06)
     plt.close(fig)
 
 
@@ -49,7 +51,7 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
         return False
 
     _configure_style()
-    fig, axes = plt.subplots(1, 3, figsize=(15, 4.6))
+    fig, axes = plt.subplots(1, 3, figsize=(13.0, 4.4))
     ax_macro, ax_cpu, ax_ram = axes
 
     # Panel A: MacroWorkload duration (Baseline vs Active)
@@ -101,7 +103,7 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
                     f"{med:.2f} с",
                     ha="center",
                     va="bottom",
-                    fontsize=9,
+                    fontsize=10.5,
                     fontweight="bold",
                 )
             slowdown = macro.get("slowdown_p50_pct")
@@ -168,7 +170,7 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
         gx + width / 2,
         orch_cpu_vals,
         width,
-        label="Оркестратор (python)",
+        label="Модуль анализа (python)",
         color="#4C72B0",
     )
     max_cpu = max([*mon_cpu_vals, *orch_cpu_vals], default=0.0)
@@ -185,7 +187,7 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
             f"{val:.2f}%",
             ha="center",
             va="bottom",
-            fontsize=8.5,
+            fontsize=10.0,
             fontweight="bold",
         )
     ax_cpu.set_xticks(gx)
@@ -201,7 +203,7 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
         gx + width / 2,
         orch_ram_vals,
         width,
-        label="Оркестратор (python)",
+        label="Модуль анализа (python)",
         color="#4C72B0",
     )
     max_ram = max([*mon_ram_vals, *orch_ram_vals], default=0.0)
@@ -218,7 +220,7 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
             f"{val:.1f}",
             ha="center",
             va="bottom",
-            fontsize=8.5,
+            fontsize=10.0,
             fontweight="bold",
         )
     ax_ram.set_xticks(gx)
@@ -227,8 +229,8 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
     ax_ram.set_title("Потребление RAM детектором")
     ax_ram.legend(loc="upper left")
 
-    fig.suptitle("Системные накладные расходы (без детектора и с детектором)", y=1.03)
-    fig.tight_layout()
+    fig.suptitle("Системные накладные расходы (без детектора и с детектором)", y=1.02)
+    fig.tight_layout(w_pad=1.8)
     _save_fig(fig, out_path)
     return True
 
@@ -241,7 +243,7 @@ def generate_latency_chart(summary: dict[str, Any], out_path: Path) -> bool:
         return False
 
     _configure_style()
-    fig, ax = plt.subplots(figsize=(11.0, 4.8))
+    fig, ax = plt.subplots(figsize=(10.2, 4.6))
 
     def _stat(key: str, stat: str) -> float:
         val = (lb.get(key) or {}).get(stat)
@@ -283,7 +285,7 @@ def generate_latency_chart(summary: dict[str, Any], out_path: Path) -> bool:
     )
 
     max_val = float(max(np.max(p50_vals), np.max(p95_vals), 10.0))
-    x_lim = max_val * 1.22
+    x_lim = max_val * 1.24
     ax.set_xlim(0, x_lim)
     x_pad = x_lim * 0.012
 
@@ -295,7 +297,8 @@ def generate_latency_chart(summary: dict[str, Any], out_path: Path) -> bool:
             txt,
             ha="left",
             va="center",
-            fontsize=8.5,
+            fontsize=10.0,
+            fontweight="bold",
             color="#2b3e50",
         )
     for bar, val in zip(bars_p95, p95_vals, strict=True):
@@ -306,7 +309,8 @@ def generate_latency_chart(summary: dict[str, Any], out_path: Path) -> bool:
             txt,
             ha="left",
             va="center",
-            fontsize=8.5,
+            fontsize=10.0,
+            fontweight="bold",
             color="#2b3e50",
         )
 
@@ -338,7 +342,7 @@ def generate_ram_stability_chart(summary: dict[str, Any], out_path: Path) -> boo
         return False
 
     _configure_style()
-    fig, ax = plt.subplots(figsize=(10.5, 4.5))
+    fig, ax = plt.subplots(figsize=(10.2, 4.4))
 
     orch_pts = [
         (t, float(v)) for t, v in zip(times, orch, strict=True) if v is not None
@@ -347,7 +351,7 @@ def generate_ram_stability_chart(summary: dict[str, Any], out_path: Path) -> boo
 
     if orch_pts:
         tx, ty = zip(*orch_pts, strict=True)
-        ax.plot(tx, ty, label="Оркестратор (python.exe)", color="#4C72B0", lw=1.8)
+        ax.plot(tx, ty, label="Модуль анализа (python.exe)", color="#4C72B0", lw=2.2)
         if len(tx) >= 2 and (max(tx) - min(tx)) > 1e-9:
             slope, intercept = np.polyfit(tx, ty, 1)
             ax.plot(
@@ -355,13 +359,14 @@ def generate_ram_stability_chart(summary: dict[str, Any], out_path: Path) -> boo
                 np.asarray(tx) * slope + intercept,
                 "--",
                 color="#4C72B0",
-                alpha=0.6,
-                label=f"Тренд оркестратора ({slope:+.2f} МБ/мин)",
+                lw=1.6,
+                alpha=0.65,
+                label=f"Тренд модуля анализа ({slope:+.2f} МБ/мин)",
             )
 
     if mon_pts:
         mx, my = zip(*mon_pts, strict=True)
-        ax.plot(mx, my, label="SyscallMonitor.exe", color="#55A868", lw=1.8)
+        ax.plot(mx, my, label="SyscallMonitor.exe", color="#55A868", lw=2.2)
         if len(mx) >= 2 and (max(mx) - min(mx)) > 1e-9:
             slope, intercept = np.polyfit(mx, my, 1)
             ax.plot(
@@ -369,7 +374,8 @@ def generate_ram_stability_chart(summary: dict[str, Any], out_path: Path) -> boo
                 np.asarray(mx) * slope + intercept,
                 "--",
                 color="#55A868",
-                alpha=0.6,
+                lw=1.6,
+                alpha=0.65,
                 label=f"Тренд SyscallMonitor ({slope:+.2f} МБ/мин)",
             )
 
@@ -377,7 +383,7 @@ def generate_ram_stability_chart(summary: dict[str, Any], out_path: Path) -> boo
     mon_delta = (ram.get("monitor") or {}).get("delta_mb")
     notes: list[str] = []
     if orch_delta is not None:
-        notes.append(f"ΔRAM оркестратора: {orch_delta:+.2f} МБ")
+        notes.append(f"ΔRAM модуля анализа: {orch_delta:+.2f} МБ")
     if mon_delta is not None:
         notes.append(f"ΔRAM SyscallMonitor: {mon_delta:+.2f} МБ")
     if notes:
@@ -388,14 +394,14 @@ def generate_ram_stability_chart(summary: dict[str, Any], out_path: Path) -> boo
             transform=ax.transAxes,
             va="top",
             ha="left",
-            bbox={"boxstyle": "round", "facecolor": "white", "alpha": 0.85},
-            fontsize=9,
+            bbox={"boxstyle": "round,pad=0.35", "facecolor": "white", "alpha": 0.92},
+            fontsize=10.5,
         )
 
     ax.set_xlabel("Время от старта фазы сценариев, мин")
     ax.set_ylabel("RAM RSS, МБ")
-    ax.set_title("Стабильность потребления памяти (оркестратор и SyscallMonitor)")
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=2)
+    ax.set_title("Стабильность потребления памяти (модуль анализа и SyscallMonitor)")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.18), ncol=2)
     fig.tight_layout()
     _save_fig(fig, out_path)
     return True
@@ -408,45 +414,110 @@ def generate_scenarios_chart(summary: dict[str, Any], out_path: Path) -> bool:
     if not scenarios_block.get("available") or not scenarios_list:
         return False
 
-    malware_items = [s for s in scenarios_list if s.get("category") == "malware"]
+    attack_items = [
+        s for s in scenarios_list if s.get("category") in ("malware", "boundary")
+    ]
     s4_item = next(
         (s for s in scenarios_list if s.get("scenario_id") == "S4_ransomware_sim"),
         None,
     )
-    if not malware_items and s4_item is None:
+    if not attack_items and s4_item is None:
         return False
 
     _configure_style()
-    fig, (ax_ttn, ax_s4) = plt.subplots(1, 2, figsize=(13.5, 4.8))
+    fig, (ax_ttn, ax_s4) = plt.subplots(1, 2, figsize=(12.6, 4.6))
 
-    # Panel A: external_ttn_sec for malware scenarios
-    if malware_items:
-        y_pos = np.arange(len(malware_items))
-        for idx, item in enumerate(malware_items):
+    # Panel A: external_ttn_sec for malware and boundary scenarios
+    if attack_items:
+        y_pos = np.arange(len(attack_items))
+        seen_blocked_raw = False
+        seen_blocked_p50 = False
+        seen_missed = False
+        max_x = 32.0
+
+        for idx, item in enumerate(attack_items):
             raw_vals = [float(v) for v in (item.get("raw_ttn_sec") or [])]
-            if raw_vals:
-                ax_ttn.scatter(
-                    raw_vals,
-                    [idx] * len(raw_vals),
-                    color="#4C72B0",
-                    alpha=0.75,
-                    s=45,
-                    zorder=3,
-                    label="Отдельные прогоны" if idx == 0 else None,
-                )
             p50 = (item.get("ttn_sec") or {}).get("p50")
+            if raw_vals:
+                max_x = max(max_x, *raw_vals)
             if p50 is not None:
-                ax_ttn.scatter(
-                    [float(p50)],
-                    [idx],
-                    color="#C44E52",
-                    marker="D",
-                    s=70,
-                    zorder=4,
-                    label="Медиана (p50)" if idx == 0 else None,
-                )
+                max_x = max(max_x, float(p50))
+
+            is_missed = int(item.get("blocked_runs") or 0) == 0
+            if is_missed:
+                ax_ttn.axhspan(idx - 0.35, idx + 0.35, color="#f0f0f0", zorder=0)
+                if raw_vals:
+                    ax_ttn.scatter(
+                        raw_vals,
+                        [idx] * len(raw_vals),
+                        color="#8c8c8c",
+                        alpha=0.6,
+                        s=60,
+                        zorder=3,
+                    )
+                if p50 is not None:
+                    p50_f = float(p50)
+                    lbl = "Не обнаружен (p50)" if not seen_missed else None
+                    seen_missed = True
+                    ax_ttn.scatter(
+                        [p50_f],
+                        [idx],
+                        color="#555555",
+                        marker="X",
+                        s=105,
+                        zorder=4,
+                        label=lbl,
+                    )
+                    n_tot = int(item.get("total_runs") or 0)
+                    note = (
+                        f"вне окна 30с (0/{n_tot})"
+                        if item.get("category") == "boundary"
+                        else f"не обнаружен (0/{n_tot})"
+                    )
+                    ax_ttn.text(
+                        p50_f + 1.0,
+                        idx,
+                        note,
+                        va="center",
+                        ha="left",
+                        fontsize=10.0,
+                        fontweight="bold",
+                        color="#333333",
+                        bbox={
+                            "facecolor": "white",
+                            "edgecolor": "none",
+                            "alpha": 0.78,
+                            "pad": 1.2,
+                        },
+                    )
+            else:
+                if raw_vals:
+                    lbl_raw = "Отдельные прогоны" if not seen_blocked_raw else None
+                    seen_blocked_raw = True
+                    ax_ttn.scatter(
+                        raw_vals,
+                        [idx] * len(raw_vals),
+                        color="#4C72B0",
+                        alpha=0.75,
+                        s=65,
+                        zorder=3,
+                        label=lbl_raw,
+                    )
+                if p50 is not None:
+                    lbl_p50 = "Заблокирован (p50)" if not seen_blocked_p50 else None
+                    seen_blocked_p50 = True
+                    ax_ttn.scatter(
+                        [float(p50)],
+                        [idx],
+                        color="#C44E52",
+                        marker="D",
+                        s=95,
+                        zorder=4,
+                        label=lbl_p50,
+                    )
+
         for h_sec, style in ((5.0, "--"), (10.0, "-."), (30.0, ":")):
-            ax_ttn.axvline(h_sec, color="gray", linestyle=style, alpha=0.7, lw=1.2)
+            ax_ttn.axvline(h_sec, color="gray", linestyle=style, alpha=0.7, lw=1.4)
             ax_ttn.text(
                 h_sec,
                 1.01,
@@ -454,15 +525,16 @@ def generate_scenarios_chart(summary: dict[str, Any], out_path: Path) -> bool:
                 transform=ax_ttn.get_xaxis_transform(),
                 ha="center",
                 va="bottom",
-                fontsize=8.5,
+                fontsize=9.5,
                 color="dimgray",
             )
+        ax_ttn.set_xlim(left=2.5, right=max(48.0, max_x + 13.5))
         ax_ttn.set_yticks(y_pos)
-        ax_ttn.set_yticklabels([str(s.get("scenario_id")) for s in malware_items])
+        ax_ttn.set_yticklabels([str(s.get("scenario_id")) for s in attack_items])
         ax_ttn.invert_yaxis()
-        ax_ttn.set_xlabel("Время нейтрализации, с")
-        ax_ttn.set_title("Время нейтрализации угроз (S1–S6)", pad=18)  # noqa: RUF001
-        ax_ttn.legend(loc="lower right")
+        ax_ttn.set_xlabel("Время нейтрализации / завершения, с")
+        ax_ttn.set_title("Время нейтрализации / завершения (S1–S7)", pad=20)  # noqa: RUF001
+        ax_ttn.legend(loc="upper right", fontsize=9.5)
     else:
         ax_ttn.set_title("Нет сценариев атак")
         ax_ttn.axis("off")
@@ -504,7 +576,7 @@ def generate_scenarios_chart(summary: dict[str, Any], out_path: Path) -> bool:
                 ha="center",
                 va="center",
                 color="white",
-                fontsize=8.5,
+                fontsize=10.0,
                 fontweight="bold",
             )
         ax_s4.set_xticks(x)
@@ -517,7 +589,7 @@ def generate_scenarios_chart(summary: dict[str, Any], out_path: Path) -> bool:
         ax_s4.set_title("S4 (шифровальщик): нет данных")
         ax_s4.axis("off")
 
-    fig.tight_layout()
+    fig.tight_layout(w_pad=2.0)
     _save_fig(fig, out_path)
     return True
 
