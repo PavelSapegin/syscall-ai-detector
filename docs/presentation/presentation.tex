@@ -1,0 +1,378 @@
+\documentclass[aspectratio=169]{beamer}
+
+\input{preamble.tex}
+
+\title[Анализ трасс системных вызовов]{Разработка системы анализа трасс системных вызовов методом искусственного интеллекта для борьбы с атаками}
+\institute[СПбГУ]{}
+\author[П.\,Н.~Сапегин]{Сапегин Павел Николаевич, группа 25.Б41-мм}
+
+\begin{document}
+
+% -----------------------------------------------------------------------------
+% 1. Титульный слайд
+% -----------------------------------------------------------------------------
+{
+\setbeamertemplate{footline}{}
+\begin{frame}
+  \includegraphics[width=1.4cm]{pictures/SPbGU_Logo.png}
+  \vspace{-35pt}
+  \hspace{-10pt}
+  \begin{center}
+    \begin{tabular}{c}
+      \scriptsize{Санкт-Петербургский государственный университет} \\
+      \scriptsize{Кафедра системного программирования}
+    \end{tabular}
+    \titlepage
+  \end{center}
+
+  \btVFill
+
+  {\scriptsize
+    \textbf{Научный руководитель:} Ханов Артур Рафаэльевич, старший преподаватель кафедры системного программирования
+  }
+  \begin{center}
+    \vspace{5pt}
+    \scriptsize{Санкт-Петербург\\2026}
+  \end{center}
+\end{frame}
+}
+
+% -----------------------------------------------------------------------------
+% 2. Введение
+% -----------------------------------------------------------------------------
+\begin{frame}
+  \frametitle{Введение}
+  \begin{block}{Актуальность}
+    \begin{itemize}
+      \item Сигнатурные антивирусы пропускают новые и модифицированные угрозы.
+      \item Анализ журналов постфактум срабатывает уже после повреждения данных.
+    \end{itemize}
+  \end{block}
+
+  \vspace{0.3em}
+  \begin{block}{Системные аспекты задачи}
+    \begin{itemize}
+      \item Потоковый сбор событий ядра ОС с минимальными накладными расходами.
+      \item Отслеживание связей между процессами во время выполнения.
+      \item Раннее обнаружение и остановка вредоносных процессов до завершения атаки.
+    \end{itemize}
+  \end{block}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% 3. Постановка задачи
+% -----------------------------------------------------------------------------
+\begin{frame}
+  \frametitle{Постановка задачи}
+  \textbf{Цель:} разработка и экспериментальная оценка открытого прототипа раннего обнаружения и~нейтрализации вредоносных процессов в Windows по трассам системных событий методами машинного обучения.
+
+  \vspace{0.5em}
+  \textbf{Задачи:}
+  \begin{enumerate}
+    \item разработать программу потокового мониторинга системных событий ОС Windows;
+    \item сформировать размеченную выборку трасс и~разработать набор поведенческих признаков;
+    \item обучить и откалибровать каскад моделей градиентного бустинга под низкую долю ложных срабатываний;
+    \item реализовать модуль онлайн-анализа и~принудительного завершения вредоносных процессов;
+    \item провести экспериментальную оценку качества обнаружения, времени реакции и~накладных расходов ОС.
+  \end{enumerate}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% 4. Обзор существующих решений
+% -----------------------------------------------------------------------------
+\begin{frame}
+  \frametitle{Обзор существующих решений}
+  \textbf{\footnotesize Инженерные аналоги}
+  \begin{center}
+    \scriptsize
+    \setlength{\tabcolsep}{3pt}
+    \renewcommand{\arraystretch}{1.02}
+    \begin{tabular}{
+      >{\raggedright\arraybackslash}p{3.25cm}
+      >{\raggedright\arraybackslash}p{1.15cm}
+      >{\raggedright\arraybackslash}p{3.25cm}
+      >{\raggedright\arraybackslash}p{3.2cm}
+      >{\raggedright\arraybackslash}p{2.35cm}
+    }
+      \hline
+      \textbf{Решение} & \textbf{ОС} & \textbf{Источник событий} & \textbf{Анализ / реакция} & \textbf{Открытость} \\
+      \hline
+      \texttt{Sysmon} + \texttt{Wazuh} & Windows & Драйвер \texttt{Sysmon}, журнал & Правила / оповещения & Частично открытый \\
+      \texttt{Cuckoo} / \texttt{CAPE} & Windows & Перехваты в \texttt{ntdll} (DLL) & Изолированный анализ & Открытый \\
+      Коммерческие средства (\texttt{Defender}, \texttt{Kaspersky}) & Windows & Драйверы ядра + ETW & ML + облако / блокировка & Закрытый \\
+      \texttt{Tetragon} & Linux & \texttt{eBPF} & Политики / блокировка & Открытый \\
+      \textbf{Прототип} & \textbf{Windows} & \textbf{Только ETW} & \textbf{ML на узле / блокировка} & \textbf{Открытый} \\
+      \hline
+    \end{tabular}
+  \end{center}
+
+  \vspace{-0.15em}
+  \textbf{\footnotesize Научные публикации}
+  {\footnotesize
+  \begin{itemize}
+    \setlength{\itemsep}{1pt}
+    \item Работы по ранней классификации угроз (\textit{EldeRan}, \textit{Rhode} и~др.) преимущественно оцениваются офлайн на трассах песочниц.
+    \item Онлайн-системы (\textit{ShieldFS}, \textit{NODLINK}, \textit{PARIS}) используют драйверы ядра, графы событий или стеки вызовов API.
+  \end{itemize}
+  \vspace{0.1em}
+  Рассмотренные средства обнаружения и блокировки для Windows опираются на драйверы ядра, облако или тяжёлые механизмы анализа~--- прототип проверяет подход только на базе Event~Tracing~for~Windows~(ETW).
+  }
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% 5. Архитектура решения
+% -----------------------------------------------------------------------------
+\begin{frame}
+  \frametitle{Архитектура решения}
+  \vspace{0.05em}
+  \begin{center}
+    \begin{tikzpicture}[
+      box/.style={
+        rectangle,
+        rounded corners=3pt,
+        draw=black!65,
+        fill=blue!6,
+        thick,
+        text centered,
+        font=\scriptsize,
+        minimum height=1.2cm,
+        inner sep=4pt
+      },
+      arr/.style={->, >=stealth, thick, draw=black!75}
+    ]
+      \node[box, text width=1.4cm] (etw) {
+        \textbf{Ядро Windows}\\
+        (ETW)
+      };
+      \node[box, text width=2.15cm, right=0.14cm of etw] (mon) {
+        \textbf{\texttt{SyscallMonitor}}\\
+        C\#, .NET 6/8
+      };
+      \node[box, text width=2.05cm, right=0.76cm of mon, fill=green!7] (tree) {
+        \textbf{Дерево}\\
+        \textbf{процессов}\\
+        (80 признаков)
+      };
+      \node[box, text width=2.15cm, right=0.16cm of tree, fill=green!7] (cascade) {
+        \textbf{Каскад окон}\\
+        (шаг 0,2~с):\\
+        5~с / 10~с / 30~с\\
+        (\texttt{XGBoost})
+      };
+      \node[box, text width=2.45cm, above right=0.20cm and 0.90cm of cascade.east, anchor=south west, fill=red!8, minimum height=0.95cm] (kill) {
+        \textbf{Завершение}\\
+        дерева процессов
+      };
+      \node[box, text width=2.45cm, below right=0.20cm and 0.90cm of cascade.east, anchor=north west, fill=black!7, minimum height=0.95cm] (next) {
+        Следующее окно /\\
+        очистка после 30~с
+      };
+
+      \begin{scope}[on background layer]
+        \node[
+          draw=black!60,
+          dashed,
+          rounded corners=4pt,
+          fill=green!2,
+          inner xsep=5pt,
+          inner ysep=7pt,
+          fit=(tree)(cascade)(kill)(next),
+          label={[font=\scriptsize\bfseries, yshift=1pt]above:Модуль анализа (Python)}
+        ] (orchbox) {};
+      \end{scope}
+
+      \draw[arr] (etw) -- (mon);
+      \draw[arr] (mon) -- node[below=4pt, pos=0.52, font=\tiny, align=center] {поток\\\texttt{stdout}} (tree);
+      \draw[arr] (tree) -- (cascade);
+      \draw[arr] (cascade.east) -- node[above=1.5pt, pos=0.66, sloped, font=\tiny] {$\ge$ порога} (kill.west);
+      \draw[arr] (cascade.east) -- node[below=1.5pt, pos=0.66, sloped, font=\tiny] {$<$ порога} (next.west);
+    \end{tikzpicture}
+  \end{center}
+
+  \vspace{0.35em}
+  \footnotesize
+  \begin{itemize}
+    \setlength{\itemsep}{3pt}
+    \item Источник телеметрии --- подсистема ETW: сбор событий процессов, файлов и реестра без разработки собственного драйвера ядра.
+    \item Восстановление деревьев процессов (включая ветки с рано завершившимися родителями) и каскад окон 5, 10 и 30~с останавливают быстрые атаки и выявляют отложенный запуск.
+  \end{itemize}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% 6. Данные, модели и методика экспериментов
+% -----------------------------------------------------------------------------
+\begin{frame}
+  \frametitle{Данные, модели и методика экспериментов}
+  \begin{columns}[T]
+    \begin{column}{0.47\textwidth}
+      \textbf{Данные и обучение}
+      \vspace{0.3em}
+      \small
+      \begin{itemize}
+        \item Выборка: архив \texttt{theZoo}, тесты Atomic Red Team (\mbox{MITRE ATT\&CK}), имитаторы на~C\# и~легитимные нагрузки.
+        \item 80 поведенческих признаков по окнам 5, 10 и 30~с.
+        \item Модели \texttt{XGBoost}: подбор гиперпараметров (библиотека \texttt{Optuna}), калибровка порога под $\text{FPR} \le 1\,\%$.
+      \end{itemize}
+    \end{column}
+
+    \begin{column}{0.51\textwidth}
+      \textbf{Офлайн-валидация}\\
+      {\scriptsize 5-кратная групповая кросс-валидация по файлам трасс}
+      \vspace{0.3em}
+      \begin{center}
+        \footnotesize
+        \setlength{\tabcolsep}{4.5pt}
+        \renewcommand{\arraystretch}{1.15}
+        \begin{tabular}{lcccc}
+          \hline
+          \textbf{Окно} & \textbf{ROC-AUC} & \textbf{PR-AUC} & \textbf{F1} & \textbf{FP} \\
+          \hline
+          5~с {\scriptsize(337/67)} & 0,980 & 0,943 & 0,867 & 1 \\
+          10~с {\scriptsize(263/67)} & 0,969 & 0,938 & 0,768 & 2 \\
+          30~с {\scriptsize(234/67)} & 0,974 & 0,945 & 0,800 & 2 \\
+          \hline
+        \end{tabular}
+        \\[0.15em]
+        {\scriptsize В скобках: легитимные / вредоносные процессы.}
+      \end{center}
+
+      \vspace{0.5em}
+      \textbf{Стенд онлайн-испытаний}
+      \vspace{0.2em}
+      \small
+      \begin{itemize}
+        \item ВМ Windows~11, Intel Core i5-13420H (6~ядер), 8~ГБ ОЗУ.
+        \item 1 прогревочный и 5 контрольных запусков для каждого теста.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% 7. Результаты онлайн-экспериментов
+% -----------------------------------------------------------------------------
+\begin{frame}
+  \frametitle{Результаты онлайн-экспериментов}
+  \begin{center}
+    \includegraphics[width=0.98\textwidth,height=0.44\textheight,keepaspectratio]{pictures/scenarios_ttn_and_damage.pdf}
+  \end{center}
+
+  \vspace{0.1em}
+  \begin{columns}[T]
+    \begin{column}{0.49\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \setlength{\itemsep}{2pt}
+        \item Заблокированы 5 сценариев атак (\texttt{S1}--\texttt{S4}, \texttt{S6}) во всех прогонах (25/25) с полной очисткой деревьев.
+        \item 0 ложных срабатываний на 2 легитимных нагрузках (10 запусков) и эталонной нагрузке.
+        \item Задержка сверх рубежа: $242{,}0 \pm 67{,}2$~мс (инференс \texttt{XGBoost} --- $0{,}62 \pm 0{,}11$~мс).
+      \end{itemize}
+    \end{column}
+
+    \begin{column}{0.49\textwidth}
+      \footnotesize
+      \begin{itemize}
+        \setlength{\itemsep}{2pt}
+        \item Загрузчик (\texttt{S1}): остановлен за $5{,}22 \pm 0{,}10$~с --- до записи полезной нагрузки на диск.
+        \item Шифровальщик (\texttt{S4}): начинает шифрование сразу; остановлен за $5{,}29 \pm 0{,}06$~с, сохранено $56{,}8 \pm 0{,}5\,\%$ файлов (284 из 500).
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% 8. Накладные расходы и ограничения
+% -----------------------------------------------------------------------------
+\begin{frame}
+  \frametitle{Накладные расходы и ограничения}
+  \begin{center}
+    \includegraphics[width=0.98\textwidth,height=0.405\textheight,keepaspectratio]{pictures/overhead_comparison.pdf}
+  \end{center}
+
+  \vspace{0.1em}
+  \begin{columns}[T]
+    \begin{column}{0.49\textwidth}
+      \textbf{\small Накладные расходы}
+      \footnotesize
+      \begin{itemize}
+        \setlength{\itemsep}{2pt}
+        \item Замедление эталонной нагрузки (\texttt{MacroWorkload}): $+3{,}75\,\%$ по среднему ($14{,}96 \pm 0{,}11 \to 15{,}52 \pm 0{,}07$~с; медиана $+3{,}82\,\%$) при потоке $\sim 3534$~событий/с.
+        \item Под нагрузкой: CPU $0{,}22\,\%$ (\texttt{SyscallMonitor}) и~$1{,}88\,\%$ (модуль анализа); RAM $50{,}1$ и~$172{,}5$~МБ (медиана).
+      \end{itemize}
+    \end{column}
+
+    \begin{column}{0.49\textwidth}
+      \textbf{\small Выявленные ограничения}
+      \footnotesize
+      \begin{itemize}
+        \setlength{\itemsep}{2pt}
+        \item \texttt{S5} (разведка и~вмешательство в защиту, 0/5): не собираются чтение реестра и~аргументы командной строки.
+        \item \texttt{S7} (задержка 34~с, 0/5): вредоносная активность начинается за пределами окна 30~с.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% 9. Результаты
+% -----------------------------------------------------------------------------
+\begin{frame}
+  \frametitle{Результаты}
+  \begin{itemize}
+    \item Разработана программа мониторинга \texttt{SyscallMonitor} на базе ETW для Windows 7, 10 и~11 с потоковой передачей событий.
+    \item Сформирован и~опубликован набор размеченных трасс и~реализовано извлечение 80~поведенческих признаков.
+    \item Обучены и~откалиброваны под низкую долю ложных срабатываний модели \texttt{XGBoost} для окон 5, 10 и~30~с.
+    \item Реализован и~покрыт модульными тестами модуль онлайн-анализа и~принудительного завершения вредоносных процессов.
+    \item Проведена экспериментальная оценка качества обнаружения, времени реакции и~накладных расходов ОС.
+  \end{itemize}
+
+  \vspace{0.5em}
+  \hrule
+  \vspace{0.35em}
+  {\scriptsize
+    \textbf{Репозиторий, обзор и таблицы замеров:} \url{https://github.com/PavelSapegin/syscall-ai-detector} \\
+    \textbf{Предобученные модели (\texttt{v1.0.0}):} \url{https://github.com/PavelSapegin/syscall-ai-detector/releases/tag/v1.0.0} \\
+    \textbf{Набор данных (Hugging Face):} \url{https://huggingface.co/datasets/Bober227/syscall-ai-detector}
+  }
+\end{frame}
+
+% =============================================================================
+% Приложение
+% =============================================================================
+\appendix
+
+% -----------------------------------------------------------------------------
+% 10. Декомпозиция задержки реакции
+% -----------------------------------------------------------------------------
+\begin{frame}
+  \frametitle{Декомпозиция задержки реакции}
+  \begin{center}
+    \includegraphics[width=0.96\textwidth,height=0.62\textheight,keepaspectratio]{pictures/latency_breakdown.pdf}
+  \end{center}
+  \vspace{0.1em}
+  \footnotesize
+  \begin{itemize}
+    \setlength{\itemsep}{2pt}
+    \item Оценка моделью \texttt{XGBoost} занимает $0{,}62 \pm 0{,}11$~мс (медиана $0{,}59$~мс) и не является узким местом.
+    \item Основную долю задержки сверх рубежа ($242{,}0 \pm 67{,}2$~мс; медиана $200{,}1$~мс) составляют ожидание очередного тика планировщика и принудительное завершение процессов.
+  \end{itemize}
+\end{frame}
+
+% -----------------------------------------------------------------------------
+% 11. Стабильность потребления памяти
+% -----------------------------------------------------------------------------
+\begin{frame}
+  \frametitle{Стабильность потребления памяти}
+  \begin{center}
+    \includegraphics[width=0.96\textwidth,height=0.56\textheight,keepaspectratio]{pictures/ram_stability.pdf}
+  \end{center}
+  \vspace{0.1em}
+  \footnotesize
+  \begin{itemize}
+    \setlength{\itemsep}{2pt}
+    \item \texttt{SyscallMonitor} (C\#): $49{,}2 \to 51{,}1$~МБ (пик $75{,}6$~МБ, $\Delta = +1{,}94$~МБ) --- стабильное потребление памяти без утечек.
+    \item Модуль анализа (Python): $170{,}2 \to 239{,}3$~МБ (пик $246{,}5$~МБ, $\Delta = +69{,}17$~МБ) --- разовое выделение памяти под тяжёлую нагрузку (сборка архивов) с выходом на стабильное плато (без монотонного роста).
+  \end{itemize}
+\end{frame}
+
+\end{document}
