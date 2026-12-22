@@ -30,9 +30,15 @@ def _configure_style() -> None:
     )
 
 
+def _fmt_num(val: float, decimals: int, *, signed: bool = False) -> str:
+    """Format a float with Russian decimal comma."""
+    fmt = f"{{:{'+' if signed else ''}.{decimals}f}}"
+    return fmt.format(val).replace(".", ",")
+
+
 def _save_fig(fig: plt.Figure, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=300, bbox_inches="tight", pad_inches=0.06)
+    fig.savefig(path, dpi=300, bbox_inches="tight", pad_inches=0.12)
     plt.close(fig)
 
 
@@ -100,7 +106,7 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
                 ax_macro.text(
                     bar.get_x() + bar.get_width() / 2.0,
                     med + hi + y_pad * 0.4,
-                    f"{med:.2f} с",
+                    f"{_fmt_num(med, 2)} с",
                     ha="center",
                     va="bottom",
                     fontsize=10.5,
@@ -108,8 +114,8 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
                 )
             slowdown = macro.get("slowdown_p50_pct")
             if slowdown is not None:
-                sign = "+" if slowdown >= 0 else ""
-                ax_macro.set_title(f"MacroWorkload (медиана, {sign}{slowdown:.2f}%)")
+                slowdown_txt = _fmt_num(float(slowdown), 2, signed=True)
+                ax_macro.set_title(f"MacroWorkload (медиана, {slowdown_txt}%)")
             else:
                 ax_macro.set_title("MacroWorkload (время выполнения)")
             ax_macro.set_ylabel("Время, с")
@@ -184,7 +190,7 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
         ax_cpu.text(
             bar.get_x() + bar.get_width() / 2.0,
             val + cpu_top * 0.02,
-            f"{val:.2f}%",
+            f"{_fmt_num(val, 2)}%",
             ha="center",
             va="bottom",
             fontsize=10.0,
@@ -217,7 +223,7 @@ def generate_overhead_chart(summary: dict[str, Any], out_path: Path) -> bool:
         ax_ram.text(
             bar.get_x() + bar.get_width() / 2.0,
             val + ram_top * 0.02,
-            f"{val:.1f}",
+            _fmt_num(val, 1),
             ha="center",
             va="bottom",
             fontsize=10.0,
@@ -290,7 +296,11 @@ def generate_latency_chart(summary: dict[str, Any], out_path: Path) -> bool:
     x_pad = x_lim * 0.012
 
     for bar, val in zip(bars_p50, p50_vals, strict=True):
-        txt = f"{val:.2f} мс" if val < 10.0 else f"{val:.1f} мс"
+        txt = (
+            f"{_fmt_num(float(val), 2)} мс"
+            if val < 10.0
+            else f"{_fmt_num(float(val), 1)} мс"
+        )
         ax.text(
             val + x_pad,
             bar.get_y() + bar.get_height() / 2.0,
@@ -302,7 +312,11 @@ def generate_latency_chart(summary: dict[str, Any], out_path: Path) -> bool:
             color="#2b3e50",
         )
     for bar, val in zip(bars_p95, p95_vals, strict=True):
-        txt = f"{val:.2f} мс" if val < 10.0 else f"{val:.1f} мс"
+        txt = (
+            f"{_fmt_num(float(val), 2)} мс"
+            if val < 10.0
+            else f"{_fmt_num(float(val), 1)} мс"
+        )
         ax.text(
             val + x_pad,
             bar.get_y() + bar.get_height() / 2.0,
@@ -327,7 +341,11 @@ def generate_latency_chart(summary: dict[str, Any], out_path: Path) -> bool:
     return True
 
 
-def generate_ram_stability_chart(summary: dict[str, Any], out_path: Path) -> bool:
+def generate_ram_stability_chart(
+    summary: dict[str, Any],
+    out_path: Path,
+    highlight_intervals: list[tuple[float, float, str]] | None = None,
+) -> bool:
     """Generate ram_stability.png if scenarios metrics time series exists."""
     scenarios = summary.get("scenarios") or {}
     ram = scenarios.get("ram_stability") or {}
@@ -344,6 +362,34 @@ def generate_ram_stability_chart(summary: dict[str, Any], out_path: Path) -> boo
     _configure_style()
     fig, ax = plt.subplots(figsize=(10.2, 4.4))
 
+    intervals = highlight_intervals or ram.get("highlight_intervals") or []
+    for start_min, end_min, label in intervals:
+        ax.axvspan(
+            float(start_min),
+            float(end_min),
+            color="#DD8452",
+            alpha=0.16,
+            zorder=0,
+        )
+        mid_x = (float(start_min) + float(end_min)) / 2.0
+        ax.text(
+            mid_x,
+            0.52,
+            label,
+            transform=ax.get_xaxis_transform(),
+            ha="center",
+            va="center",
+            fontsize=9.5,
+            fontweight="bold",
+            color="#8c4a20",
+            bbox={
+                "boxstyle": "round,pad=0.25",
+                "facecolor": "white",
+                "edgecolor": "#DD8452",
+                "alpha": 0.88,
+            },
+        )
+
     orch_pts = [
         (t, float(v)) for t, v in zip(times, orch, strict=True) if v is not None
     ]
@@ -352,40 +398,22 @@ def generate_ram_stability_chart(summary: dict[str, Any], out_path: Path) -> boo
     if orch_pts:
         tx, ty = zip(*orch_pts, strict=True)
         ax.plot(tx, ty, label="Модуль анализа (python.exe)", color="#4C72B0", lw=2.2)
-        if len(tx) >= 2 and (max(tx) - min(tx)) > 1e-9:
-            slope, intercept = np.polyfit(tx, ty, 1)
-            ax.plot(
-                tx,
-                np.asarray(tx) * slope + intercept,
-                "--",
-                color="#4C72B0",
-                lw=1.6,
-                alpha=0.65,
-                label=f"Тренд модуля анализа ({slope:+.2f} МБ/мин)",
-            )
 
     if mon_pts:
         mx, my = zip(*mon_pts, strict=True)
         ax.plot(mx, my, label="SyscallMonitor.exe", color="#55A868", lw=2.2)
-        if len(mx) >= 2 and (max(mx) - min(mx)) > 1e-9:
-            slope, intercept = np.polyfit(mx, my, 1)
-            ax.plot(
-                mx,
-                np.asarray(mx) * slope + intercept,
-                "--",
-                color="#55A868",
-                lw=1.6,
-                alpha=0.65,
-                label=f"Тренд SyscallMonitor ({slope:+.2f} МБ/мин)",
-            )
 
     orch_delta = (ram.get("orchestrator") or {}).get("delta_mb")
     mon_delta = (ram.get("monitor") or {}).get("delta_mb")
     notes: list[str] = []
     if orch_delta is not None:
-        notes.append(f"ΔRAM модуля анализа: {orch_delta:+.2f} МБ")
+        notes.append(
+            f"ΔRAM модуля анализа: {_fmt_num(float(orch_delta), 2, signed=True)} МБ"
+        )
     if mon_delta is not None:
-        notes.append(f"ΔRAM SyscallMonitor: {mon_delta:+.2f} МБ")
+        notes.append(
+            f"ΔRAM SyscallMonitor: {_fmt_num(float(mon_delta), 2, signed=True)} МБ"
+        )
     if notes:
         ax.text(
             0.02,
@@ -400,7 +428,10 @@ def generate_ram_stability_chart(summary: dict[str, Any], out_path: Path) -> boo
 
     ax.set_xlabel("Время от старта фазы сценариев, мин")
     ax.set_ylabel("RAM RSS, МБ")
-    ax.set_title("Стабильность потребления памяти (модуль анализа и SyscallMonitor)")
+    ax.set_title(
+        "Стабильность потребления памяти (модуль анализа и SyscallMonitor)",
+        pad=10,
+    )
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.18), ncol=2)
     fig.tight_layout()
     _save_fig(fig, out_path)
@@ -430,7 +461,6 @@ def generate_scenarios_chart(summary: dict[str, Any], out_path: Path) -> bool:
     # Panel A: external_ttn_sec for malware and boundary scenarios
     if attack_items:
         y_pos = np.arange(len(attack_items))
-        seen_blocked_raw = False
         seen_blocked_p50 = False
         seen_missed = False
         max_x = 32.0
@@ -438,6 +468,7 @@ def generate_scenarios_chart(summary: dict[str, Any], out_path: Path) -> bool:
         for idx, item in enumerate(attack_items):
             raw_vals = [float(v) for v in (item.get("raw_ttn_sec") or [])]
             p50 = (item.get("ttn_sec") or {}).get("p50")
+            n_tot = int(item.get("total_runs") or 0)
             if raw_vals:
                 max_x = max(max_x, *raw_vals)
             if p50 is not None:
@@ -446,19 +477,13 @@ def generate_scenarios_chart(summary: dict[str, Any], out_path: Path) -> bool:
             is_missed = int(item.get("blocked_runs") or 0) == 0
             if is_missed:
                 ax_ttn.axhspan(idx - 0.35, idx + 0.35, color="#f0f0f0", zorder=0)
-                if raw_vals:
-                    ax_ttn.scatter(
-                        raw_vals,
-                        [idx] * len(raw_vals),
-                        color="#8c8c8c",
-                        alpha=0.6,
-                        s=60,
-                        zorder=3,
-                    )
                 if p50 is not None:
                     p50_f = float(p50)
-                    lbl = "Не обнаружен (p50)" if not seen_missed else None
-                    seen_missed = True
+                    lbl = (
+                        f"Не обнаружен (p50, N={n_tot})"
+                        if n_tot > 0
+                        else "Не обнаружен (p50)"
+                    )
                     ax_ttn.scatter(
                         [p50_f],
                         [idx],
@@ -466,11 +491,11 @@ def generate_scenarios_chart(summary: dict[str, Any], out_path: Path) -> bool:
                         marker="X",
                         s=105,
                         zorder=4,
-                        label=lbl,
+                        label=lbl if not seen_missed else None,
                     )
-                    n_tot = int(item.get("total_runs") or 0)
+                    seen_missed = True
                     note = (
-                        f"вне окна 30с (0/{n_tot})"
+                        f"вне окна 30 с (0/{n_tot})"
                         if item.get("category") == "boundary"
                         else f"не обнаружен (0/{n_tot})"
                     )
@@ -491,21 +516,12 @@ def generate_scenarios_chart(summary: dict[str, Any], out_path: Path) -> bool:
                         },
                     )
             else:
-                if raw_vals:
-                    lbl_raw = "Отдельные прогоны" if not seen_blocked_raw else None
-                    seen_blocked_raw = True
-                    ax_ttn.scatter(
-                        raw_vals,
-                        [idx] * len(raw_vals),
-                        color="#4C72B0",
-                        alpha=0.75,
-                        s=65,
-                        zorder=3,
-                        label=lbl_raw,
-                    )
                 if p50 is not None:
-                    lbl_p50 = "Заблокирован (p50)" if not seen_blocked_p50 else None
-                    seen_blocked_p50 = True
+                    lbl_p50 = (
+                        f"Заблокирован (p50, N={n_tot})"
+                        if n_tot > 0
+                        else "Заблокирован (p50)"
+                    )
                     ax_ttn.scatter(
                         [float(p50)],
                         [idx],
@@ -513,8 +529,9 @@ def generate_scenarios_chart(summary: dict[str, Any], out_path: Path) -> bool:
                         marker="D",
                         s=95,
                         zorder=4,
-                        label=lbl_p50,
+                        label=lbl_p50 if not seen_blocked_p50 else None,
                     )
+                    seen_blocked_p50 = True
 
         for h_sec, style in ((5.0, "--"), (10.0, "-."), (30.0, ":")):
             ax_ttn.axvline(h_sec, color="gray", linestyle=style, alpha=0.7, lw=1.4)
@@ -572,7 +589,7 @@ def generate_scenarios_chart(summary: dict[str, Any], out_path: Path) -> bool:
             ax_s4.text(
                 x[idx],
                 min(95.0, s_pct / 2.0 + 3.0),
-                f"{s_pct:.1f}%",
+                f"{_fmt_num(s_pct, 1)}%",
                 ha="center",
                 va="center",
                 color="white",
